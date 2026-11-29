@@ -63,6 +63,8 @@ class PlaybackService : MediaSessionService() {
     private var activeIndex = -1
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val listening = ListeningSession()
+    private var listenedDay = Long.MIN_VALUE
+    private var pendingListenedMs = 0L
     private var recorded = false
     private val tracksById = TrackMetadataRegistry()
     private val queue = PlaybackQueueCoordinator()
@@ -177,7 +179,7 @@ class PlaybackService : MediaSessionService() {
                 refreshMediaButtons()
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!isPlaying) { recordIfQualified(); listening.onPaused() }
+                if (!isPlaying) { recordIfQualified(); listening.onPaused(); flushListenedTime() }
                 saveQueueSnapshot()
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -388,8 +390,30 @@ class PlaybackService : MediaSessionService() {
 
     private fun recordIfQualified(completed: Boolean = false) {
         val item = player.currentMediaItem ?: return
-        listening.onPlayingPosition(player.currentPosition)
+        sampleListenedTime(player.currentPosition)
         recordTrack(item, player.duration, completed)
+    }
+
+    private fun sampleListenedTime(positionMs: Long) {
+        val before = listening.accumulatedMs
+        listening.onPlayingPosition(positionMs)
+        val delta = listening.accumulatedMs - before
+        if (delta <= 0) return
+        val day = java.time.LocalDate.now().toEpochDay()
+        if (day != listenedDay) {
+            flushListenedTime()
+            listenedDay = day
+        }
+        pendingListenedMs += delta
+        if (pendingListenedMs >= 10_000L) flushListenedTime()
+    }
+
+    private fun flushListenedTime() {
+        val ms = pendingListenedMs
+        if (ms <= 0) return
+        val day = listenedDay
+        pendingListenedMs = 0
+        scope.launch { stats.recordDuration(day, ms) }
     }
 
     /** Refresh failed sources while online; only an actual offline connection waits for a network. */
@@ -466,7 +490,8 @@ class PlaybackService : MediaSessionService() {
 
     private fun flushPrevious(position: Player.PositionInfo) {
         val item = position.mediaItem ?: return
-        if (player.isPlaying) listening.onPlayingPosition(position.positionMs)
+        if (player.isPlaying) sampleListenedTime(position.positionMs)
+        flushListenedTime()
         recordTrack(item, item.mediaMetadata.durationMs ?: 0L, completed = false)
     }
 
@@ -681,7 +706,8 @@ class PlaybackService : MediaSessionService() {
     private fun trackOf(item: MediaItem): Track {
         val metadata = item.mediaMetadata
         return Track(item.mediaId, metadata.title?.toString().orEmpty(), metadata.artist?.toString().orEmpty(),
-            metadata.durationMs ?: 0L, metadata.artworkUri?.toString())
+            metadata.durationMs ?: 0L, metadata.artworkUri?.toString(),
+            metadata.extras?.getString("track_source") ?: com.mitansh.sidea.core.SOURCE_YOUTUBE)
     }
 
     private fun prepareItem(item: MediaItem, fresh: Boolean = false): MediaItem {
@@ -741,7 +767,8 @@ class PlaybackService : MediaSessionService() {
     private fun mediaItemFor(track: Track): MediaItem = MediaItem.Builder().setMediaId(track.id)
         .setUri(Uri.Builder().scheme("sidea-track").appendPath(track.id).build())
         .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist)
-            .setDurationMs(track.durationMs).setArtworkUri(com.mitansh.sidea.core.ArtworkUrl.forDisplay(track.artworkUrl)?.let(Uri::parse)).build()).build()
+            .setDurationMs(track.durationMs).setArtworkUri(com.mitansh.sidea.core.ArtworkUrl.forDisplay(track.artworkUrl)?.let(Uri::parse))
+            .setExtras(Bundle().apply { putString("track_source", track.source) }).build()).build()
 
     private companion object {
 

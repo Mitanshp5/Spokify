@@ -29,6 +29,8 @@ internal object ReelPlaybackResolver {
     private const val API = "https://youtubei.googleapis.com/youtubei/v1/"
     private const val VERSION = "21.03.36"
     private const val USER_AGENT = "com.google.android.youtube/$VERSION (Linux; U; Android 15; US) gzip"
+    private const val IOS_VERSION = "20.10.4"
+    private const val IOS_USER_AGENT = "com.google.ios.youtube/$IOS_VERSION (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
     private const val MAX_JSON_BYTES = 2 * 1024 * 1024L
     private val videoIdPattern = Regex("[A-Za-z0-9_-]{11}")
     private val random = SecureRandom()
@@ -36,16 +38,35 @@ internal object ReelPlaybackResolver {
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS)
         .callTimeout(40, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
 
-    suspend fun resolve(track: Track): PlaybackAudio {
+    /**
+     * Client profiles for the reel playback endpoint. ANDROID serves a complete progressive
+     * stream (adaptive audio is SABR-only); the iOS profile is kept as a fallback.
+     */
+    internal data class Profile(
+        val clientName: String,
+        val clientVersion: String,
+        val userAgent: String,
+        val osName: String,
+        val osVersion: String,
+        val androidSdkVersion: Int,
+    )
+
+    internal val ANDROID = Profile("ANDROID", VERSION, USER_AGENT, "Android", "16", 36)
+    internal val IOS = Profile("IOS", IOS_VERSION, IOS_USER_AGENT, "iPhone", "18.3.2.22D82", 30)
+
+    suspend fun resolve(track: Track): PlaybackAudio = resolve(track, ANDROID)
+
+    internal suspend fun resolve(track: Track, profile: Profile): PlaybackAudio {
         require(videoIdPattern.matches(track.id)) { "Invalid video ID" }
-        val visitorResponse = post("visitor_id?prettyPrint=false", json("context" to context("")))
+        val visitorResponse = post("visitor_id?prettyPrint=false", json("context" to context("", profile)), profile.userAgent)
         val visitor = visitorResponse.getObject("responseContext")?.getString("visitorData")
             ?.takeIf { it.isNotBlank() && it.length <= 8192 }
             ?: throw IOException("Playback visitor context is unavailable")
         val cpn = nonce(12)
         val response = post(
             "reel/reel_item_watch?prettyPrint=false&t=${nonce(9)}&id=${track.id}&\$fields=playerResponse",
-            requestBody(track.id, visitor, cpn),
+            requestBody(track.id, visitor, cpn, profile),
+            profile.userAgent,
         ).getObject("playerResponse") ?: throw IOException("Playback response is missing")
         val format = selectFormat(response)
             ?: throw UnsupportedAudioException("No complete playable stream is available for this recording")
@@ -64,20 +85,21 @@ internal object ReelPlaybackResolver {
         )
     }
 
-    internal fun requestBody(videoId: String, visitor: String, cpn: String): JsonObject {
+    internal fun requestBody(videoId: String, visitor: String, cpn: String, profile: Profile = ANDROID): JsonObject {
         require(videoIdPattern.matches(videoId)) { "Invalid video ID" }
         require(Regex("[A-Za-z0-9_-]{16}").matches(cpn)) { "Invalid playback nonce" }
         return json(
-            "context" to context(visitor),
+            "context" to context(visitor, profile),
             "playerRequest" to json("videoId" to videoId, "cpn" to cpn, "contentCheckOk" to true, "racyCheckOk" to true),
             "disablePlayerResponse" to false,
         )
     }
 
-    private fun context(visitor: String): JsonObject = json(
+    private fun context(visitor: String, profile: Profile = ANDROID): JsonObject = json(
         "client" to json(
-            "clientName" to "ANDROID", "clientVersion" to VERSION, "clientScreen" to "WATCH",
-            "platform" to "MOBILE", "osName" to "Android", "osVersion" to "16", "androidSdkVersion" to 36,
+            "clientName" to profile.clientName, "clientVersion" to profile.clientVersion, "clientScreen" to "WATCH",
+            "platform" to "MOBILE", "osName" to profile.osName, "osVersion" to profile.osVersion,
+            "androidSdkVersion" to profile.androidSdkVersion,
             "hl" to "en", "gl" to "US", "utcOffsetMinutes" to 0,
         ).apply { if (visitor.isNotBlank()) put("visitorData", visitor) },
         "request" to json("internalExperimentFlags" to JsonArray(), "useSsl" to true),
@@ -91,9 +113,9 @@ internal object ReelPlaybackResolver {
     private fun nonce(bytes: Int): String = Base64.getUrlEncoder().withoutPadding()
         .encodeToString(ByteArray(bytes).also(random::nextBytes))
 
-    private suspend fun post(endpoint: String, body: JsonObject): JsonObject = suspendCancellableCoroutine { result ->
+    private suspend fun post(endpoint: String, body: JsonObject, userAgent: String = USER_AGENT): JsonObject = suspendCancellableCoroutine { result ->
         val request = Request.Builder().url(API + endpoint)
-            .header("User-Agent", USER_AGENT).header("Accept", "application/json")
+            .header("User-Agent", userAgent).header("Accept", "application/json")
             .header("X-Goog-Api-Format-Version", "2")
             .post(JsonWriter.string(body).toRequestBody("application/json".toMediaType())).build()
         val call = client.newCall(request)
@@ -128,6 +150,8 @@ internal object ReelPlaybackResolver {
             .filter { valid(it) && it.getString("mimeType").orEmpty().startsWith("audio/") }
             .maxByOrNull { it.getInt("bitrate") }
         if (audio != null) return audio
+        // ANDROID adaptive audio is SABR-only; the progressive muxed format still serves the whole
+        // recording. The player disables video, so only its AAC track is decoded.
         return streaming.getArray("formats").orEmpty().filterIsInstance<JsonObject>()
             .filter {
                 val mime = it.getString("mimeType").orEmpty()

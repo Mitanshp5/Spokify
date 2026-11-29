@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.sp
 import com.mitansh.sidea.R
 import com.mitansh.sidea.core.Track
 
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
@@ -39,16 +40,16 @@ fun HomeScreen(
     modifier: Modifier = Modifier, onOpenProfile: () -> Unit = {},
     onRepeatCount: Int = 0, onOpenOnRepeat: () -> Unit = {},
     playlists: List<PlaylistCard> = emptyList(), onOpenPlaylist: (PlaylistCard) -> Unit = {},
+
     activeGroupName: String? = null,
-    activeTrackUid: String? = null,
     isPlaying: Boolean = false,
 ) {
     val favoriteUids = remember(favorites) { favorites.mapTo(hashSetOf()) { it.uid } }
-    val dynamicShortcuts = remember(playlists, recentlyPlayed) {
-        buildHomeDynamicShortcuts(playlists, recentlyPlayed)
+    val dynamicShortcuts = remember(playlists) {
+        buildHomeDynamicShortcuts(playlists)
     }
-    val activeShortcutKey = remember(activeGroupName, activeTrackUid, dynamicShortcuts) {
-        resolveActiveHomeShortcutKey(activeGroupName, activeTrackUid, dynamicShortcuts)
+    val activeShortcutKey = remember(activeGroupName, dynamicShortcuts) {
+        resolveActiveHomeShortcutKey(activeGroupName, dynamicShortcuts)
     }
     LazyColumn(modifier.fillMaxSize().background(SpokifyInk), contentPadding = PaddingValues(bottom = 16.dp + LocalBottomContentPadding.current)) {
         stickyHeader(key = "filters", contentType = "filters") {
@@ -86,28 +87,21 @@ fun HomeScreen(
                 }
                 dynamicShortcuts.chunked(2).forEach { pair ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        pair.forEach { item ->
-                            when (item) {
-                                is HomeShortcutItem.Playlist -> Shortcut(
-                                    title = item.card.name,
-                                    modifier = Modifier.weight(1f),
-                                    artwork = item.card.artworkUrl,
-                                    isPlaying = isPlaying && activeShortcutKey == "playlist:${item.card.id}",
-                                    onClick = { onOpenPlaylist(item.card) },
-                                )
-                                is HomeShortcutItem.Song -> Shortcut(
-                                    title = item.track.title,
-                                    modifier = Modifier.weight(1f),
-                                    artwork = item.track.artworkUrl,
-                                    isPlaying = isPlaying && activeShortcutKey == "track:${item.track.uid}",
-                                    onClick = { onPlay(item.track) },
-                                )
-                            }
+                        pair.forEach { card ->
+                            Shortcut(
+                                title = card.name,
+                                modifier = Modifier.weight(1f),
+                                artwork = card.artworkUrl,
+                                isPlaying = isPlaying && activeShortcutKey == "playlist:${card.id}",
+                                onClick = { onOpenPlaylist(card) },
+                            )
                         }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }
         }
+
         item(key = "made-for-you-title", contentType = "heading") { SectionTitle("Made for you") }
         item(key = "on-repeat", contentType = "recommendation") {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(8.dp))
@@ -120,25 +114,28 @@ fun HomeScreen(
                 }
             }
         }
-        if (recentlyPlayed.isNotEmpty()) {
+        if (playlists.isNotEmpty()) {
             item(key = "jump-back-title", contentType = "heading") { SectionTitle("Jump back in") }
             item(key = "jump-back-carousel", contentType = "carousel") {
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    items(recentlyPlayed.take(8), key = { it.uid }, contentType = { "album" }) { track ->
-                        Column(Modifier.width(160.dp).motionClickable { onPlay(track) }) {
-                            Artwork(track.artworkUrl, "${track.title} artwork", Modifier.size(160.dp).clip(RoundedCornerShape(6.dp)), sizePx = 640)
-                            Text(track.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 9.dp))
-                            Text(track.artist, color = SpokifyMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    items(playlists, key = { "jump:${it.id}" }, contentType = { "playlist" }) { card ->
+                        Column(Modifier.width(180.dp).motionClickable { onOpenPlaylist(card) }) {
+                            Artwork(card.artworkUrl, "${card.name} artwork", Modifier.size(180.dp).clip(RoundedCornerShape(6.dp)), sizePx = 640)
+                            Text("Playlist", color = SpokifyMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 9.dp))
+                            Text(card.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
             }
+        }
+        if (recentlyPlayed.isNotEmpty()) {
             item(key = "recent-title", contentType = "heading") { SectionTitle("Recently played") }
             items(recentlyPlayed, key = { "recent:${it.uid}" }, contentType = { "song" }) { track ->
                 SongRow(track, track.uid in favoriteUids, { onPlay(track) }, { onFavorite(track) },
                     onDownload = { onDownload(track) }, onAddToPlaylist = { onAddToPlaylist(track) }, onHide = { onHide(track) })
             }
-        } else {
+        }
+        if (playlists.isEmpty() && recentlyPlayed.isEmpty()) {
             item(key = "empty", contentType = "empty") {
                 Column(Modifier.padding(horizontal = 24.dp, vertical = 40.dp)) {
                     Text(greeting, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)

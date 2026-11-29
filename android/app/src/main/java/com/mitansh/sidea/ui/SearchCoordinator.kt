@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.coroutineScope
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mitansh.sidea.data.youtube.YouTubeCatalog
@@ -20,12 +21,14 @@ data class SearchUiState(
     val loading: Boolean = false,
     val error: String? = null,
     val recent: List<RecentSearch> = emptyList(),
+    val suggestions: List<String> = emptyList(),
 )
 
 class SearchCoordinator(
     private val scope: CoroutineScope,
     private val history: SearchHistory = SearchHistory(),
     private val debounceMs: Long = 350,
+    private val completeQuery: suspend (String) -> List<String> = { emptyList() },
     private val lookup: suspend (String) -> List<Track>,
 ) {
     private val mutableState = MutableStateFlow(SearchUiState(recent = history.list()))
@@ -34,12 +37,12 @@ class SearchCoordinator(
     private var generation = 0L
 
     fun updateQuery(query: String) {
-        start(query, debounceMs)
+        start(query, debounceMs, suggest = true)
     }
 
     fun search(query: String = mutableState.value.query) {
         if (query.isNotBlank()) history.query(query)
-        start(query, 0)
+        start(query, 0, suggest = false)
     }
 
     fun recordSelection(track: Track) { history.song(track); refreshHistory() }
@@ -47,29 +50,47 @@ class SearchCoordinator(
     fun clearHistory() { history.clear(); refreshHistory() }
     private fun refreshHistory() { mutableState.value = mutableState.value.copy(recent = history.list()) }
 
-    private fun start(query: String, waitMs: Long) {
+    private fun start(query: String, waitMs: Long, suggest: Boolean) {
         request?.cancel()
         val current = ++generation
-        mutableState.value = mutableState.value.copy(query = query, results = emptyList(), loading = query.isNotBlank(), error = null, recent = history.list())
-        if (query.isBlank()) return
+        mutableState.value = SearchUiState(query = query, loading = query.isNotBlank(), recent = history.list())
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
         request = scope.launch {
-            try {
-                if (waitMs > 0) delay(waitMs)
-                val result = lookup(query.trim())
-                if (generation == current) mutableState.value = mutableState.value.copy(results = result)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                if (generation == current) mutableState.value = mutableState.value.copy(error = failure.message ?: "Search failed")
-            } finally {
-                if (generation == current) mutableState.value = mutableState.value.copy(loading = false)
+            if (waitMs > 0) delay(waitMs)
+            coroutineScope {
+                if (suggest && trimmed.length >= 2) launch {
+                    val completions = try {
+                        completeQuery(trimmed).asSequence().map(String::trim)
+                            .filter { it.isNotEmpty() && it.length <= 120 }.distinctBy { it.lowercase() }.take(4).toList()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    if (generation == current) mutableState.value = mutableState.value.copy(suggestions = completions)
+                }
+                fetchResults(trimmed, current)
             }
+        }
+    }
+
+    private suspend fun fetchResults(query: String, current: Long) {
+        try {
+            val result = lookup(query)
+            if (generation == current) mutableState.value = mutableState.value.copy(results = result)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (generation == current) mutableState.value = mutableState.value.copy(error = failure.message ?: "Search failed")
+        } finally {
+            if (generation == current) mutableState.value = mutableState.value.copy(loading = false)
         }
     }
 }
 
 class SearchViewModel(catalog: YouTubeCatalog, history: SearchHistory) : ViewModel() {
-    val searches = SearchCoordinator(viewModelScope, history, lookup = catalog::search)
+    val searches = SearchCoordinator(viewModelScope, history, completeQuery = catalog::suggestions, lookup = catalog::search)
 }
 
 class SearchViewModelFactory(private val catalog: YouTubeCatalog, private val history: SearchHistory) : ViewModelProvider.Factory {

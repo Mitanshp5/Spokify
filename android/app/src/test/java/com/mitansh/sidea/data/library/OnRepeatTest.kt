@@ -139,6 +139,15 @@ class OnRepeatTest {
         override suspend fun clearPlays() { events.value = emptyList() }
         override suspend fun insertPlay(entry: ListeningPlayEntry) { events.value += entry }
         override suspend fun trimPlays(cutoff: Long) { events.value = events.value.filter { it.playedAtEpochMs >= cutoff } }
+        override fun observeWindowPlays(start: Long, end: Long) = combine(events, rows) { plays, _ ->
+            plays.filter { it.playedAtEpochMs >= start && it.playedAtEpochMs < end }
+        }
+        override fun observeLatestPlays(): Flow<List<ListeningPlayEntry>> = events
+        override fun observeDays(start: Long, end: Long) = kotlinx.coroutines.flow.flowOf(emptyList<ListeningDay>())
+        override suspend fun insertDay(day: ListeningDay) = 0L
+        override suspend fun addToDay(day: Long, ms: Long) = Unit
+        override suspend fun trimDays(day: Long) = Unit
+        override suspend fun clearDays() = Unit
         override fun observeRecentPlays(cutoff: Long, now: Long): Flow<List<RecentPlayCount>> = combine(events, rows) { plays, _ ->
             plays.filter { it.playedAtEpochMs in cutoff..now }.groupBy { it.uid }
                 .map { (uid, group) -> RecentPlayCount(uid, group.size, group.maxOf { it.playedAtEpochMs }) }

@@ -17,7 +17,7 @@ import org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerMana
 import java.util.concurrent.TimeUnit
 
 /**
- * Live check: can any client hand out a directly fetchable URL that serves the whole recording?
+ * Live check: compare audio URL formats and bounded range responses across clients.
  */
 class DirectAudioUrlLiveTest {
     @Before fun initialize() { NewPipe.init(SideADownloader()) }
@@ -69,6 +69,8 @@ class DirectAudioUrlLiveTest {
                 })
                 put("disablePlayerResponse", false)
             }).getObject("playerResponse")!!
+            println("DIRECT_RESPONSE client=$name title=${player.getObject("videoDetails")?.getString("title")} " +
+                "durationSeconds=${player.getObject("videoDetails")?.getString("lengthSeconds")}")
             val streaming = player.getObject("streamingData")!!
             val formats = streaming.getArray("adaptiveFormats")!!.map { it as JsonObject } +
                 (streaming.getArray("formats")?.map { it as JsonObject } ?: emptyList())
@@ -93,9 +95,9 @@ class DirectAudioUrlLiveTest {
 
     private fun fetch(http: OkHttpClient, url: String, ua: String): String = try {
         http.newCall(Request.Builder().url(url).header("User-Agent", ua)
-            .header("Accept-Encoding", "identity").build()).execute().use { response ->
-            val bytes = response.body.byteStream().readBytes()
-            "http=${response.code} received=${bytes.size}"
+            .header("Accept-Encoding", "identity").header("Range", "bytes=0-1023").build()).execute().use { response ->
+            val bytes = response.body.byteStream().readNBytes(1024)
+            "http=${response.code} received=${bytes.size} length=${response.header("Content-Length")} range=${response.header("Content-Range")}"
         }
     } catch (error: Exception) {
         "error=${error::class.java.simpleName}"

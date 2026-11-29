@@ -13,6 +13,7 @@ class QueueConnection(private val controller: MediaController?, private val feed
     fun enqueue(track: Track, next: Boolean) = send(Bundle().apply {
         putString("op", if (next) "next" else "append")
         putString("id", track.id); putString("title", track.title); putString("artist", track.artist)
+        putString("source", track.source)
         putLong("duration", track.durationMs.coerceAtLeast(0)); putString("artwork", track.artworkUrl.orEmpty())
     }, if (next) "Will play next" else "Added to queue")
 

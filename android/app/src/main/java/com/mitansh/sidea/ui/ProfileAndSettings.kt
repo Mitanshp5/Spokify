@@ -138,7 +138,7 @@ fun ProfileNavigation(drawerState: DrawerState, onRecents: () -> Unit, onCapsule
                             }
                         }
                     }
-                    DrawerDestination("Your Sound Capsule", R.drawable.ic_stats) { navigate(onCapsule) }
+                    DrawerDestination("Listening stats", R.drawable.ic_stats) { navigate(onCapsule) }
                     DrawerDestination("Recents", R.drawable.ic_history) { navigate(onRecents) }
                     DrawerDestination("Settings and privacy", R.drawable.ic_settings) { navigate(onSettings) }
                     UpdateDrawerDestination(updates) { navigate(onUpdates) }

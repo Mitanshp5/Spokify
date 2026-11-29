@@ -226,6 +226,8 @@ fun SongList(
     onFavorite: (Track) -> Unit,
     onDownload: ((Track) -> Unit)? = null, onAddToPlaylist: ((Track) -> Unit)? = null,
     onHide: ((Track) -> Unit)? = null, modifier: Modifier = Modifier, emptyMessage: String? = null,
+    onPlayAt: ((Int) -> Unit)? = null,
+    header: (@Composable () -> Unit)? = null,
 ) {
     if (tracks.isEmpty()) {
         emptyMessage?.let { Text(it, color = SpokifyMuted, modifier = Modifier.padding(24.dp)) }
@@ -235,8 +237,9 @@ fun SongList(
     // Keep repeated recordings legal while retaining identity when other songs move.
     val rowKeys = remember(tracks) { songRowKeys(tracks) }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp + LocalBottomContentPadding.current)) {
-        itemsIndexed(tracks, key = { index, _ -> rowKeys[index] }, contentType = { _, _ -> "song" }) { _, track ->
-            SongRow(track, track.uid in favoriteUids, { onPlay(track) }, { onFavorite(track) },
+        if (header != null) item(key = "song-list-header", contentType = "header") { header() }
+        itemsIndexed(tracks, key = { index, _ -> rowKeys[index] }, contentType = { _, _ -> "song" }) { index, track ->
+            SongRow(track, track.uid in favoriteUids, { if (onPlayAt != null) onPlayAt(index) else onPlay(track) }, { onFavorite(track) },
                 onDownload = onDownload?.let { action -> { action(track) } },
                 onAddToPlaylist = onAddToPlaylist?.let { action -> { action(track) } },
                 onHide = onHide?.let { action -> { action(track) } }, modifier = Modifier.animateItem(), showUnsavedSave = true)
@@ -300,20 +303,20 @@ fun MiniPlayer(
                     onDragEnd = {
                         val width = if (cardWidthPx > 0f) cardWidthPx else 800f
                         if (dragDistance > swipeThreshold) {
-                            // Swiped RIGHT -> NEXT SONG (user requirement: exactly like next button)
+                            // Swiped RIGHT -> PREVIOUS SONG (the card slides right, the earlier song returns)
                             scope.launch {
                                 offsetX.animateTo(width, tween(150, easing = FastOutLinearInEasing))
-                                onNext()
+                                onPrevious()
                                 kotlinx.coroutines.delay(450)
                                 if (offsetX.value != 0f) {
                                     offsetX.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow))
                                 }
                             }
                         } else if (dragDistance < -swipeThreshold) {
-                            // Swiped LEFT -> PREVIOUS SONG
+                            // Swiped LEFT -> NEXT SONG (the card slides left, the following song arrives)
                             scope.launch {
                                 offsetX.animateTo(-width, tween(150, easing = FastOutLinearInEasing))
-                                onPrevious()
+                                onNext()
                                 kotlinx.coroutines.delay(450)
                                 if (offsetX.value != 0f) {
                                     offsetX.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow))

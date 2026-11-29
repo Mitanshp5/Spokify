@@ -29,6 +29,16 @@ internal class ProtoWriter {
 
     fun message(field: Int, value: ProtoWriter): ProtoWriter = bytes(field, value.toByteArray())
 
+    fun float(field: Int, value: Float): ProtoWriter {
+        tag(field, PROTO_WIRE_FIXED32)
+        val bits = java.lang.Float.floatToIntBits(value)
+        output.write(bits and 0xFF)
+        output.write((bits ushr 8) and 0xFF)
+        output.write((bits ushr 16) and 0xFF)
+        output.write((bits ushr 24) and 0xFF)
+        return this
+    }
+
     fun toByteArray(): ByteArray = output.toByteArray()
 
     private fun tag(field: Int, wireType: Int) {

@@ -43,6 +43,34 @@ abstract class ListeningStatsDao {
     @Query("SELECT uid, COUNT(*) AS playCount, MAX(playedAtEpochMs) AS lastPlayedAtEpochMs FROM listening_plays WHERE playedAtEpochMs >= :cutoff AND playedAtEpochMs <= :now GROUP BY uid")
     abstract fun observeRecentPlays(cutoff: Long, now: Long): Flow<List<RecentPlayCount>>
 
+    @Query("SELECT * FROM listening_plays WHERE playedAtEpochMs >= :start AND playedAtEpochMs < :end")
+    abstract fun observeWindowPlays(start: Long, end: Long): Flow<List<ListeningPlayEntry>>
+
+    @Query("SELECT * FROM listening_plays ORDER BY playedAtEpochMs DESC, id DESC LIMIT 200")
+    abstract fun observeLatestPlays(): Flow<List<ListeningPlayEntry>>
+
+    @Query("SELECT * FROM listening_days WHERE epochDay BETWEEN :start AND :end")
+    abstract fun observeDays(start: Long, end: Long): Flow<List<ListeningDay>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    protected abstract suspend fun insertDay(day: ListeningDay): Long
+
+    @Query("UPDATE listening_days SET listenedMs = listenedMs + :ms WHERE epochDay = :day")
+    protected abstract suspend fun addToDay(day: Long, ms: Long)
+
+    @Query("DELETE FROM listening_days WHERE epochDay < :day")
+    protected abstract suspend fun trimDays(day: Long)
+
+    @Query("DELETE FROM listening_days")
+    protected abstract suspend fun clearDays()
+
+    @Transaction
+    open suspend fun recordDuration(day: Long, ms: Long) {
+        if (ms <= 0) return
+        if (insertDay(ListeningDay(day, ms)) == -1L) addToDay(day, ms)
+        trimDays(day - 35)
+    }
+
     @Transaction
     open suspend fun recordQualified(metadata: ListeningStatEntry, completed: Boolean): Int {
         val previous = find(metadata.uid)
@@ -75,5 +103,5 @@ abstract class ListeningStatsDao {
     }
 
     @Transaction
-    open suspend fun clear() { clearStats(); clearPlays() }
+    open suspend fun clear() { clearStats(); clearPlays(); clearDays() }
 }

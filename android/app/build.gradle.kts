@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -28,8 +29,21 @@ android {
         storeFile = file("${System.getProperty("user.home")}/.android/debug.keystore")
     }
 
+    signingConfigs.create("release") {
+        // The release key lives outside the repository; without it, release builds stay unsigned.
+        val properties = file("${System.getProperty("user.home")}/.android/sidea-release.properties")
+        if (properties.exists()) {
+            val values = Properties().apply { properties.inputStream().use { load(it) } }
+            storeFile = file(values.getProperty("storeFile"))
+            storePassword = values.getProperty("storePassword")
+            keyAlias = values.getProperty("keyAlias")
+            keyPassword = values.getProperty("keyPassword")
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -61,6 +75,10 @@ android {
             excludes += "/META-INF/DEPENDENCIES"
             excludes += "/META-INF/INDEX.LIST"
         }
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 }
 

@@ -79,13 +79,26 @@ class SabrSegmentAssemblerTest {
     }
 
     @Test
-    fun resetClearsHeadersAndCountersBetweenRequests() {
+    fun mediaEndClosesTheWindowAndARepeatAnnouncementReopensItFresh() {
+        val assembler = SabrSegmentAssembler(targetItag = 140)
+        assembler.onMediaHeader(header(id = 0, itag = 140, start = 0L))
+        assembler.onMedia(0, 1_019, position = 0L)
+        assembler.onMediaEnd(0)
+
+        assertNull(assembler.onMedia(0, 1_019, position = 1_019L))
+
+        assembler.onMediaHeader(header(id = 0, itag = 140, start = 1_019L))
+        assertEquals(SabrMediaWindow(1, 1_019), assembler.onMedia(0, 1_019, position = 1_019L))
+    }
+
+    @Test
+    fun aRepeatedHeaderAnnouncementKeepsTheRunningOffset() {
         val assembler = SabrSegmentAssembler(targetItag = 140)
         assembler.onMediaHeader(header(id = 0, itag = 140, start = 0L))
         assembler.onMedia(0, 1_019, position = 0L)
 
-        assembler.reset()
-        assertNull(assembler.onMedia(0, 1_019, position = 0L))
+        assembler.onMediaHeader(header(id = 0, itag = 140, start = 0L))
+        assertEquals(SabrMediaWindow(1, 100), assembler.onMedia(0, 100, position = 1_019L))
     }
 
     @Test

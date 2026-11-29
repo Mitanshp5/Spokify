@@ -34,7 +34,7 @@ class ReelPlaybackResolverTest {
         assertNull(ReelPlaybackResolver.selectFormat(response()))
     }
 
-    @Test fun `uses the lowest available muxed resolution instead of needless video bandwidth`() {
+    @Test fun `falls back to the smallest muxed stream that carries audio`() {
         val formats = """[{"itag":22,"mimeType":"video/mp4; codecs=\"avc1, mp4a.40.2\"","url":"https://rr1.googlevideo.com/720","height":720,"audioChannels":2},{"itag":18,"mimeType":"video/mp4; codecs=\"avc1, mp4a.40.2\"","url":"https://rr1.googlevideo.com/360","height":360,"audioChannels":2}]"""
         assertEquals(18, ReelPlaybackResolver.selectFormat(response(muxed = formats))!!.getInt("itag"))
     }
@@ -56,12 +56,11 @@ class ReelPlaybackResolverTest {
         }
     }
 
-    @Test fun `uses complete muxed MP4 when audio entries have no URLs`() {
+    @Test fun `falls back to a muxed MP4 when no direct audio URL exists`() {
         val selected = ReelPlaybackResolver.selectFormat(response(
             adaptive = """[{"mimeType":"audio/webm","itag":251,"bitrate":128000}]""",
             muxed = """[{"itag":18,"mimeType":"video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"","url":"https://rr1.googlevideo.com/videoplayback?itag=18","height":360,"audioChannels":2,"bitrate":140000}]"""
         ))
-        assertNotNull("A real muxed format must replace the broken SABR-only choice", selected)
         assertEquals(18, selected!!.getInt("itag"))
     }
 }

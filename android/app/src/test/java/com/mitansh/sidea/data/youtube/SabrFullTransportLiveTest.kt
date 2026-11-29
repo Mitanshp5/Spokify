@@ -4,25 +4,24 @@ import com.grack.nanojson.JsonObject
 import com.grack.nanojson.JsonParser
 import com.grack.nanojson.JsonWriter
 import com.mitansh.sidea.playback.sabr.SabrFormatId
-import com.mitansh.sidea.playback.sabr.SabrMessages
-import com.mitansh.sidea.playback.sabr.SabrPart
-import com.mitansh.sidea.playback.sabr.SabrSegmentAssembler
+import com.mitansh.sidea.playback.sabr.SabrStreamEngine
+import com.mitansh.sidea.playback.sabr.SabrStreamSpec
 import com.mitansh.sidea.playback.sabr.UmpReader
 import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.util.concurrent.TimeUnit
 
 /**
  * Live check: can the app's own SABR transport carry the whole recording?
  *
- * This drives the production classes in playback/sabr exactly as SabrDataSource does, so a
- * pass here means the production route works.
+ * Drives the production SabrStreamEngine over an OkHttp transport, so a pass here means the
+ * production route works.
  */
 class SabrFullTransportLiveTest {
     @Test fun `carries the complete recording`() = runBlocking<Unit> {
@@ -82,66 +81,56 @@ class SabrFullTransportLiveTest {
         val contentLength = audio.getString("contentLength")!!.toLong()
         val durationMs = audio.getString("approxDurationMs")!!.toLong()
         println("SABR_TRANSPORT video=$videoId itag=$itag contentLength=$contentLength durationMs=$durationMs")
-        val spec = SabrFormatId(itag, lastModified)
+        val spec = SabrStreamSpec(
+            endpointUrl = endpoint,
+            ustreamerConfig = ustreamer,
+            format = SabrFormatId(itag, lastModified),
+            contentLength = contentLength,
+            durationMs = durationMs,
+            clientName = 3,
+            clientVersion = "21.03.36",
+            userAgent = ua,
+        )
 
-        // 3. Drive the production transport, exactly as SabrDataSource does.
-        val assembler = SabrSegmentAssembler(itag)
-        var position = 0L
-        var received = 0L
-        var initBytes = 0L
-        var rounds = 0
-        while (rounds < 25 && received < contentLength) {
-            rounds++
-            val request = SabrMessages.playbackRequest(
-                ustreamerConfig = ustreamer,
-                playerTimeMs = 0L,
-                audioFormat = spec,
-                initializedFormats = if (rounds == 1) emptyList() else listOf(spec),
-                clientName = 3,
-                clientVersion = "21.03.36",
-            )
-            val mediaRequest = Request.Builder()
-                .url(endpoint + (if ('?' in endpoint) "&" else "?") + "rn=" + (rounds - 1))
-                .header("Content-Type", "application/x-protobuf")
-                .header("Accept", "*/*")
-                .header("Accept-Encoding", "identity")
-                .header("User-Agent", ua)
-                .post(request.toRequestBody("application/x-protobuf".toMediaType()))
-                .build()
-            var sabrError: String? = null
-            http.newCall(mediaRequest).execute().use { response ->
-                val bodyBytes = response.body.byteStream().readBytes()
-                val reader = UmpReader(java.io.ByteArrayInputStream(bodyBytes))
-                while (reader.next()) {
-                    when (reader.partType) {
-                        SabrPart.MEDIA_HEADER -> {
-                            val header = SabrMessages.parseMediaHeader(reader.partPayload, reader.partLength)
-                            assembler.onMediaHeader(header)
-                            if (header.isInitSegment) initBytes = header.contentLength
-                        }
-                        SabrPart.MEDIA -> {
-                            val headerId = SabrMessages.mediaHeaderId(reader.partPayload, reader.partLength)
-                            val window = assembler.onMedia(
-                                headerId,
-                                reader.partLength - SabrSegmentAssembler.MEDIA_PAYLOAD_OFFSET,
-                                position,
-                            ) ?: continue
-                            received += window.length
-                            position += window.length
-                        }
-                        SabrPart.SABR_ERROR -> {
-                            sabrError = String(reader.partPayload)
-                        }
-                    }
-                }
+        // 3. Drive the production engine over OkHttp, exactly as SabrDataSource does.
+        val transport = object : SabrStreamEngine.Transport {
+            var requestNumber = 0L
+            var current: okhttp3.Response? = null
+            override fun open(endpoint: String, requestNumber: Long, body: ByteArray): UmpReader {
+                this.requestNumber = requestNumber
+                val mediaRequest = Request.Builder()
+                    .url(endpoint + (if ('?' in endpoint) "&" else "?") + "rn=" + requestNumber)
+                    .header("Content-Type", "application/x-protobuf")
+                    .header("Accept", "*/*")
+                    .header("Accept-Encoding", "identity")
+                    .header("User-Agent", ua)
+                    .post(body.toRequestBody("application/x-protobuf".toMediaType()))
+                    .build()
+                val response = http.newCall(mediaRequest).execute()
+                assertTrue("Media HTTP ${response.code}", response.isSuccessful)
+                current = response
+                return UmpReader(response.body.byteStream())
             }
-            if (sabrError != null) {
-                println("SABR_TRANSPORT round=$rounds SABR_ERROR payload=$sabrError")
-                break
+            override fun close() {
+                current?.close()
+                current = null
             }
-            println("SABR_TRANSPORT round=$rounds received=$received/$contentLength initBytes=$initBytes")
         }
-        println("SABR_TRANSPORT DONE received=$received of $contentLength (${(100.0 * received / contentLength).toInt()}%)")
+        val engine = SabrStreamEngine(spec, startOffset = 0L, endOffset = contentLength, transport = transport)
+        engine.onEvent = { println("SABR_TRANSPORT $it") }
+        var received = 0L
+        val buffer = ByteArray(64 * 1024)
+        try {
+            while (true) {
+                val count = engine.read(buffer, 0, buffer.size)
+                if (count < 0) break
+                received += count
+            }
+        } finally {
+            engine.close()
+        }
+        println("SABR_TRANSPORT DONE received=$received of $contentLength " +
+            "(${(100.0 * received / contentLength).toInt()}%) rounds=${transport.requestNumber + 1}")
         assertTrue("SABR transport did not carry the whole recording", received >= contentLength)
     }
 }

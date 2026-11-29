@@ -7,8 +7,8 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [HistoryEntry::class, FavoriteEntry::class, Playlist::class, PlaylistTrackEntry::class,
-        ListeningStatEntry::class, ListeningPlayEntry::class, ImportProvenanceEntry::class],
-    version = 5,
+        ListeningStatEntry::class, ListeningPlayEntry::class, ListeningDay::class, ImportProvenanceEntry::class],
+    version = 6,
     exportSchema = true,
 )
 abstract class SideADatabase : RoomDatabase() {
@@ -34,7 +34,7 @@ abstract class SideADatabase : RoomDatabase() {
                 context.applicationContext,
                 SideADatabase::class.java,
                 NAME,
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { instance = it }
         }
 
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -77,6 +77,12 @@ abstract class SideADatabase : RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS `import_provenance` (`entryId` TEXT NOT NULL, `playlistId` TEXT NOT NULL, `source` TEXT NOT NULL, `sourceTrackId` TEXT NOT NULL, `sourcePosition` INTEGER NOT NULL, `chosenTrackId` TEXT NOT NULL, `sourceTitle` TEXT NOT NULL, `sourceArtist` TEXT NOT NULL, `importedAtEpochMs` INTEGER NOT NULL, `sourceSavedAt` TEXT, PRIMARY KEY(`entryId`))")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_import_provenance_playlistId` ON `import_provenance` (`playlistId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_import_provenance_sourceTrackId` ON `import_provenance` (`sourceTrackId`)")
+            }
+        }
+
+        val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `listening_days` (`epochDay` INTEGER NOT NULL, `listenedMs` INTEGER NOT NULL, PRIMARY KEY(`epochDay`))")
             }
         }
 

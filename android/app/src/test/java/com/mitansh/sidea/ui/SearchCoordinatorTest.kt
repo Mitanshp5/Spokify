@@ -13,6 +13,40 @@ import org.junit.Test
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class SearchCoordinatorTest {
+    @Test fun completionsAreUniqueAndDisappearOnSubmission() = runTest {
+        val coordinator = SearchCoordinator(backgroundScope, completeQuery = {
+            listOf(" Taylor Swift ", "taylor swift", "Taylor Swift Lover", "", "Anti-Hero", "Red", "Extra")
+        }) { query -> listOf(Track(query, query, "Artist")) }
+        coordinator.updateQuery("Taylor Swift")
+        advanceTimeBy(350)
+        runCurrent()
+        assertEquals(listOf("Taylor Swift", "Taylor Swift Lover", "Anti-Hero", "Red"), coordinator.state.value.suggestions)
+        coordinator.search("Taylor Swift Lover")
+        runCurrent()
+        assertTrue(coordinator.state.value.suggestions.isEmpty())
+        assertEquals("Taylor Swift Lover", coordinator.state.value.results.single().title)
+        assertEquals("Taylor Swift Lover", coordinator.state.value.recent.single().query)
+    }
+
+    @Test fun completionFailureDoesNotBlockResultsAndOldSuggestionsCannotLeak() = runTest {
+        val pending = CompletableDeferred<List<String>>()
+        val coordinator = SearchCoordinator(backgroundScope, completeQuery = { query ->
+            if (query == "old") kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { pending.await() }
+            else throw java.io.IOException("suggestions offline")
+        }) { query -> listOf(Track(query, query, "Artist")) }
+        coordinator.updateQuery("old")
+        advanceTimeBy(350)
+        runCurrent()
+        assertEquals("old", coordinator.state.value.results.single().title)
+        coordinator.updateQuery("new")
+        advanceTimeBy(350)
+        runCurrent()
+        pending.complete(listOf("old suggestion"))
+        runCurrent()
+        assertEquals("new", coordinator.state.value.results.single().title)
+        assertTrue(coordinator.state.value.suggestions.isEmpty())
+        assertNull(coordinator.state.value.error)
+    }
     @Test fun typingIsDebouncedAndClearingCancelsPendingResults() = runTest {
         val calls = mutableListOf<String>()
         val coordinator = SearchCoordinator(backgroundScope) { query -> calls += query; listOf(Track(query, query, "Artist")) }

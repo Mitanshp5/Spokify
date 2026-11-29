@@ -1,6 +1,7 @@
 package com.mitansh.sidea.core
 
 const val SOURCE_YOUTUBE = "youtube"
+const val SOURCE_JIOSAAVN = "jiosaavn"
 
 /**
  * A playable song, independent of where its bytes come from.

@@ -4,19 +4,26 @@ package com.mitansh.sidea.playback.sabr
 
 internal data class SabrMediaWindow(val offset: Int, val length: Int)
 
+/**
+ * Tracks per-header running byte offsets across a whole open stream, not per response:
+ * the server re-announces the same header mid-window, and MEDIA parts continue it across
+ * responses, so the binding lives until its MEDIA_END.
+ */
 internal class SabrSegmentAssembler(
     private val targetItag: Int,
     private val maxTrackedHeaders: Int = MAX_TRACKED_HEADERS
 ) {
     private val headers = HashMap<Int, HeaderState>()
 
-    fun reset() {
-        headers.clear()
-    }
-
     fun onMediaHeader(header: SabrMediaHeader) {
+        val existing = headers[header.headerId]
+        if (existing != null && existing.startDataRange == header.startDataRange) return
         if (headers.size >= maxTrackedHeaders) headers.clear()
         headers[header.headerId] = HeaderState(header.itag, header.startDataRange)
+    }
+
+    fun onMediaEnd(headerId: Int) {
+        headers.remove(headerId)
     }
 
     fun onMedia(headerId: Int, payloadLength: Int, position: Long): SabrMediaWindow? {
@@ -33,7 +40,7 @@ internal class SabrSegmentAssembler(
         return if (length > 0) SabrMediaWindow(MEDIA_PAYLOAD_OFFSET + skip, length) else null
     }
 
-    private class HeaderState(val itag: Int, var nextOffset: Long)
+    private class HeaderState(val itag: Int, val startDataRange: Long, var nextOffset: Long = startDataRange)
 
     companion object {
         const val MEDIA_PAYLOAD_OFFSET = 1

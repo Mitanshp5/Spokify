@@ -27,16 +27,25 @@ class ListeningStatsRepository(
     fun observeAll(): Flow<List<ListeningStatEntry>> = dao.observeAll()
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun observeMonthly(): Flow<MonthlyListening> = flow {
-        while (true) { emit(clock()); delay(60_000) }
-    }.flatMapLatest { now ->
-        val month = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault())
-            .toLocalDate().withDayOfMonth(1)
-        val start = month.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val end = month.plusMonths(1).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() - 1
-        combine(dao.observeAll(), dao.observeRecentPlays(start, end)) { stats, sessions ->
-            MonthlyListeningPolicy.summarize(stats, sessions)
+    fun observeWeeks(): Flow<List<ListeningWeek>> = flow {
+        while (true) {
+            val zone = java.time.ZoneId.systemDefault()
+            emit(java.time.Instant.ofEpochMilli(clock()).atZone(zone).toLocalDate() to zone)
+            delay(60_000)
         }
+    }.distinctUntilChanged().flatMapLatest { (today, zone) ->
+        val oldest = WeeklyListening.startOfWeek(today).minusWeeks(4)
+        val start = oldest.atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        combine(dao.observeAll(), dao.observeWindowPlays(start, end), dao.observeDays(oldest.toEpochDay(), today.toEpochDay())) { stats, sessions, days ->
+            WeeklyListening.summarize(today, zone, stats, sessions, days)
+        }
+    }.distinctUntilChanged()
+
+    suspend fun recordDuration(day: Long, ms: Long) = dao.recordDuration(day, ms)
+
+    fun observeRecents(): Flow<List<RecentListeningDay>> = combine(dao.observeAll(), dao.observeLatestPlays()) { stats, events ->
+        groupRecentListening(stats, events, java.time.ZoneId.systemDefault())
     }.distinctUntilChanged()
 
     /** Re-query as time passes too, so old listens expire even while the screen stays open. */

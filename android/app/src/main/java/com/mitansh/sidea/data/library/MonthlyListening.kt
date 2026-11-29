@@ -14,9 +14,7 @@ object MonthlyListeningPolicy {
     fun summarize(stats: List<ListeningStatEntry>, sessions: List<RecentPlayCount>): MonthlyListening {
         val metadata = stats.associateBy { it.uid }
         return MonthlyListening(sessions.filter { it.playCount > 0 }.mapNotNull { session ->
-            val stat = metadata[session.uid] ?: return@mapNotNull null
-            if (':' !in stat.uid || stat.title.isBlank()) return@mapNotNull null
-            CapsuleSong(Track(stat.uid.substringAfter(':'), stat.title, stat.artist, stat.durationMs, stat.artworkUrl, stat.uid.substringBefore(':')), session.playCount)
+            metadata[session.uid]?.sessionTrack()?.let { CapsuleSong(it, session.playCount) }
         }.sortedWith(compareByDescending<CapsuleSong> { it.plays }.thenBy { it.track.uid }))
     }
 }

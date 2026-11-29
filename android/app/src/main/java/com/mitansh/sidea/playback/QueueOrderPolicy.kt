@@ -87,13 +87,16 @@ object QueueRequest {
         fun text(key: String) = (args[key] as? String)?.takeIf { it.isNotBlank() && it.length <= 4096 }
         return when (args["op"]) {
             "next", "append" -> {
-                if (args.keys != setOf("op", "id", "title", "artist", "duration", "artwork")) return null
+                val fields = setOf("op", "id", "title", "artist", "duration", "artwork")
+                if (args.keys != fields && args.keys != fields + "source") return null
+                val source = if ("source" in args) text("source") ?: return null else com.mitansh.sidea.core.SOURCE_YOUTUBE
+                if (source != com.mitansh.sidea.core.SOURCE_YOUTUBE && source != com.mitansh.sidea.core.SOURCE_JIOSAAVN) return null
                 val duration = args["duration"] as? Long ?: return null
                 if (duration < 0 || args["artwork"] !is String) return null
                 val artist = (args["artist"] as? String)?.takeIf { it.length <= 4096 } ?: return null
                 Request.Enqueue(args["op"] == "next", com.mitansh.sidea.core.Track(text("id") ?: return null,
                     text("title") ?: return null, artist, duration,
-                    (args["artwork"] as String).takeIf { it.isNotEmpty() }))
+                    (args["artwork"] as String).takeIf { it.isNotEmpty() }, source))
             }
             "remove" -> {
                 if (args.keys != setOf("op", "current", "ids")) return null
