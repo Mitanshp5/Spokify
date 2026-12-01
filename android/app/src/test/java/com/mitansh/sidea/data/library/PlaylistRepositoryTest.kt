@@ -61,6 +61,28 @@ class PlaylistRepositoryTest {
         assertEquals(1, repository.observeEntries(two).first().size)
     }
 
+    @Test fun playlistMetadataAndFolderDeletionPreserveTracks() = runBlocking {
+        val repository = PlaylistRepository(MemoryPlaylistDao())
+        val a = Track("a", "First", "Artist")
+        val b = Track("b", "Second", "Artist")
+        val local = repository.create("Original", listOf(a, b))
+        val other = repository.create("Other", listOf(a))
+        repository.createFolder(" Favorites ")
+        repository.moveToFolder(local, "Favorites")
+        repository.setPinned(local, true)
+        repository.updateDetails(local, "Updated", "A description", null)
+        val rows = repository.observeEntries(local).first()
+        repository.removeEntries(local, setOf(rows[1].entryId, repository.observeEntries(other).first().single().entryId))
+        repository.appendAll(other, listOf(a, b))
+        repository.deleteFolder("Favorites")
+        assertEquals(listOf(a), repository.observeEntries(local).first().map { it.track })
+        assertEquals(listOf(a, a, b), repository.observeEntries(other).first().map { it.track })
+        val persisted = repository.observePlaylists().first().single { it.id == local }
+        assertEquals(null, persisted.folder)
+        assertEquals("A description", persisted.description)
+        assertEquals(true, persisted.pinned)
+    }
+
     @Test fun rejectsBlankPlaylistNames() = runBlocking {
         val repository = PlaylistRepository(MemoryPlaylistDao())
         try { repository.create("  "); error("blank name accepted") } catch (_: IllegalArgumentException) { }
@@ -130,6 +152,30 @@ internal class MemoryPlaylistDao : PlaylistDao() {
     private val playlistState = MutableStateFlow<List<Playlist>>(emptyList())
     private val entryState = MutableStateFlow<List<PlaylistTrackEntry>>(emptyList())
     private fun publish() { playlistState.value = playlists.toList(); entryState.value = entries.toList() }
+    private val folders = MutableStateFlow<List<PlaylistFolder>>(emptyList())
+    override fun observeFolders(): Flow<List<PlaylistFolder>> = folders
+    override suspend fun insertFolder(folder: PlaylistFolder) { folders.value = (folders.value + folder).distinct() }
+    override suspend fun deleteFolderRow(name: String) { folders.value = folders.value.filterNot { it.name == name } }
+    override suspend fun detachFolder(name: String) {
+        playlists.indices.filter { playlists[it].folder == name }.forEach { playlists[it] = playlists[it].copy(folder = null) }
+        publish()
+    }
+    override suspend fun moveToFolder(id: String, folder: String?) {
+        if (folder != null && folders.value.none { it.name == folder }) return
+        val index = playlists.indexOfFirst { it.id == id }
+        if (index >= 0) { playlists[index] = playlists[index].copy(folder = folder); publish() }
+    }
+    override suspend fun setPinned(id: String, pinned: Boolean) {
+        val index = playlists.indexOfFirst { it.id == id }
+        if (index >= 0) { playlists[index] = playlists[index].copy(pinned = pinned); publish() }
+    }
+    override suspend fun updateDetails(id: String, name: String, description: String?, coverFile: String?): Int {
+        val index = playlists.indexOfFirst { it.id == id }
+        if (index < 0) return 0
+        playlists[index] = playlists[index].copy(name = name, description = description, coverFile = coverFile)
+        publish()
+        return 1
+    }
     override fun observePlaylists(): Flow<List<Playlist>> = playlistState
     override fun observeEntries(playlistId: String): Flow<List<PlaylistTrackEntry>> = entryState.map { rows -> rows.filter { it.playlistId == playlistId }.sortedBy { it.position } }
     override fun observeMemberships(): Flow<List<PlaylistMembership>> = entryState.map { rows -> rows.map { PlaylistMembership(it.playlistId, it.track.uid) }.distinct() }

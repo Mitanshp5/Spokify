@@ -94,16 +94,18 @@ fun ChartScreen(
     isCurrentChart: Boolean,
     isShuffleEnabled: Boolean,
     onToggleShuffle: (Boolean) -> Unit,
-    onPlayAll: (Boolean) -> Unit,
-    onPlay: (Int, Boolean) -> Unit,
+    onPlayAll: (List<Track>, Boolean) -> Unit,
+    onPlay: (List<Track>, Int, Boolean) -> Unit,
     onDuplicate: () -> Unit,
     duplicating: Boolean,
     onFavorite: (Track) -> Unit,
     onDownload: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
+    albumLookup: (suspend (List<Track>) -> Map<String, String>)? = null,
 ) {
     var shuffleBeforePlay by rememberSaveable(card.source, card.id) { mutableStateOf(false) }
     var menuOpen by rememberSaveable(card.source, card.id) { mutableStateOf(false) }
+    var trackOrder by rememberSaveable(card.source, card.id) { mutableStateOf(TrackOrder.ORIGINAL) }
     val shuffled = if (isCurrentChart) isShuffleEnabled else shuffleBeforePlay
     Column(Modifier.fillMaxSize().background(SpokifyInk)) {
         ScreenHeader(if (loaded?.getOrNull().isNullOrEmpty()) card.title else "", onBack, actions = {
@@ -127,11 +129,14 @@ fun ChartScreen(
                 TextButton(onClick = onRetry) { Text("Try again", color = SpokifyGreen) }
             }
             else -> {
-                val tracks = loaded.getOrThrow()
+                val chartTracks = loaded.getOrThrow()
+                val (withAlbums, loadingAlbums) = albumOrderedTracks(trackOrder, chartTracks, albumLookup)
+                val dates = chartTrackDates(card.source + ":" + card.id, chartTracks)
+                val tracks = trackOrder.sort(withAlbums, dates)
                 SongList(tracks, favorites, {}, onFavorite,
                     onDownload = onDownload, onAddToPlaylist = onAddToPlaylist,
                     modifier = Modifier.weight(1f), emptyMessage = "This chart has no songs right now.",
-                    onPlayAt = { index -> onPlay(index, shuffled) }, header = {
+                    onPlayAt = { index -> onPlay(tracks, index, shuffled) }, header = {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                             Artwork(card.artworkUrl ?: tracks.firstOrNull()?.artworkUrl, null,
                                 Modifier.size(176.dp).align(Alignment.CenterHorizontally).clip(RoundedCornerShape(4.dp)), sizePx = 640)
@@ -146,12 +151,14 @@ fun ChartScreen(
                                 }) {
                                     Icon(painterResource(R.drawable.ic_shuffle), "Shuffle playlist", tint = if (shuffled) SpokifyGreen else Color.White)
                                 }
-                                MotionFilledIconButton(onClick = { onPlayAll(shuffled) }, modifier = Modifier.size(56.dp),
+                                MotionFilledIconButton(onClick = { onPlayAll(tracks, shuffled) }, modifier = Modifier.size(56.dp),
                                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = SpokifyGreen, contentColor = Color.Black)) {
                                     Icon(painterResource(if (playingThisChart) R.drawable.ic_pause else R.drawable.ic_play),
                                         if (playingThisChart) "Pause playlist" else "Play playlist", Modifier.size(28.dp))
                                 }
                             }
+                            TrackSortButton(trackOrder, TrackOrder.ORIGINAL) { trackOrder = it }
+                            if (loadingAlbums) Text("Looking up albums...", color = SpokifyMuted, modifier = Modifier.padding(8.dp))
                         }
                     })
             }

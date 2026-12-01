@@ -14,4 +14,5 @@ data class FavoriteEntry(
     val durationMs: Long,
     val artworkUrl: String?,
     val savedAtEpochMs: Long,
+    val album: String? = null,
 )

@@ -71,6 +71,8 @@ public interface StreamInfoItemExtractor extends InfoItemExtractor {
      */
     String getUploaderName() throws ParsingException;
 
+    default String getAlbumTitle() { return null; }
+
     default String getUploaderUrl() throws ParsingException {
         return "";
     }

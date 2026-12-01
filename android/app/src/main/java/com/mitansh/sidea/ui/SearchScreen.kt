@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,6 +47,8 @@ fun SearchScreen(
     onOpenCharts: () -> Unit = {},
     playerVisible: Boolean = false,
     suggestions: List<String> = emptyList(), focusRequested: Boolean = false, onFocusRequestHandled: () -> Unit = {},
+    collections: List<com.mitansh.sidea.data.youtube.CatalogCard> = emptyList(),
+    onOpenCollection: (com.mitansh.sidea.data.youtube.CatalogCard) -> Unit = {},
 ) {
     val favoriteUids = remember(favorites) { favorites.mapTo(hashSetOf()) { it.uid } }
     var focused by rememberSaveable { mutableStateOf(query.isNotBlank()) }
@@ -171,14 +174,24 @@ fun SearchScreen(
                     TextButton(onClick = { onSearch(query) }) { Text("Try again", color = SpokifyGreen) }
                 }
             } else {
-                if (results.isEmpty()) {
+                if (results.isEmpty() && collections.isEmpty()) {
                     SearchSuggestions(suggestions, ::submit, ::refine)
-                    Text("No songs found. Try another search.", color = SpokifyMuted, modifier = Modifier.padding(24.dp))
+                    Text("No results found. Try another search.", color = SpokifyMuted, modifier = Modifier.padding(24.dp))
                 }
                 SongList(results, favorites, onPlay, onFavorite, onDownload = onDownload, onAddToPlaylist = onAddToPlaylist, onHide = onHide,
                     modifier = Modifier.weight(1f), header = {
                         if (suggestions.isNotEmpty()) SearchSuggestions(suggestions, ::submit, ::refine)
-                        else Text("Songs", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(16.dp))
+                        if (collections.isNotEmpty()) LazyRow(
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(collections, key = { it.url }) { card ->
+                                Box(Modifier.width(226.dp).clip(RoundedCornerShape(8.dp)).background(SpokifyElevated)) {
+                                    CatalogRow(card) { focus.clearFocus(); onOpenCollection(card) }
+                                }
+                            }
+                        }
+                        if (results.isNotEmpty()) Text("Songs", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(16.dp))
                     })
             }
         }

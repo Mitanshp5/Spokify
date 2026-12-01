@@ -32,6 +32,7 @@ public class StreamInfoItem extends InfoItem {
     private final StreamType streamType;
 
     private String uploaderName;
+    private String albumTitle;
     private String shortDescription;
     private String textualUploadDate;
     @Nullable
@@ -58,6 +59,10 @@ public class StreamInfoItem extends InfoItem {
     public StreamType getStreamType() {
         return streamType;
     }
+
+    public String getAlbumTitle() { return albumTitle; }
+
+    public void setAlbumTitle(final String albumTitle) { this.albumTitle = albumTitle; }
 
     public String getUploaderName() {
         return uploaderName;

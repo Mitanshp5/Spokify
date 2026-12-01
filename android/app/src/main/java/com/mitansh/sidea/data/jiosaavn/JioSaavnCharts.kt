@@ -53,6 +53,7 @@ object JioSaavnCharts {
             durationMs = (info.getString("duration")?.toIntOrNull() ?: 0) * 1_000L,
             artworkUrl = song.getString("image")?.replace("150x150", "500x500"),
             source = SOURCE_JIOSAAVN,
+            album = info.getString("album")?.takeIf { it.isNotBlank() }?.let(JioSaavnResolver::unescape),
         )
     }
 

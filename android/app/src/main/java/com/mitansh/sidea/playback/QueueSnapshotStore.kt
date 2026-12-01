@@ -45,10 +45,12 @@ class QueueSnapshotStore(private val file: File) {
             entry.put("durationMs", track.durationMs)
             track.artworkUrl?.let { entry.put("artworkUrl", it) }
             entry.put("source", track.source)
+            track.album?.let { entry.put("album", it) }
             snapshot.occurrences.getOrNull(index)?.let {
                 entry.put("occurrence", it.id)
                 entry.put("origin", it.origin.name)
                 it.context?.let { title -> entry.put("context", title) }
+                it.playlistId?.let { id -> entry.put("playlistId", id) }
             }
             items.add(entry)
         }
@@ -80,6 +82,7 @@ class QueueSnapshotStore(private val file: File) {
                     durationMs = entry.getLong("durationMs") ?: 0L,
                     artworkUrl = entry.getString("artworkUrl"),
                     source = entry.getString("source") ?: "youtube",
+                    album = entry.getString("album"),
                 )
             } ?: emptyList()
             if (items.isEmpty()) return null
@@ -91,7 +94,7 @@ class QueueSnapshotStore(private val file: File) {
                 occurrences = root.getArray("items")?.mapNotNull { element ->
                     val entry = element as? JsonObject ?: return@mapNotNull null
                     val id = entry.getString("occurrence") ?: return@mapNotNull null
-                    QueueOccurrence(id, runCatching { QueueOrigin.valueOf(entry.getString("origin").orEmpty()) }.getOrDefault(QueueOrigin.CONTEXT), entry.getString("context"))
+                    QueueOccurrence(id, runCatching { QueueOrigin.valueOf(entry.getString("origin").orEmpty()) }.getOrDefault(QueueOrigin.CONTEXT), entry.getString("context"), entry.getString("playlistId"))
                 }?.takeIf { it.size == items.size && it.map { e -> e.id }.distinct().size == items.size } ?: items.map { QueueOccurrence() },
                 shuffled = root.getBoolean("shuffled", false),
             )

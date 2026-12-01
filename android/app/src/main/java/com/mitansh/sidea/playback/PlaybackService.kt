@@ -56,6 +56,7 @@ import com.mitansh.sidea.R
 class PlaybackService : MediaSessionService() {
     private lateinit var player: ExoPlayer
     private lateinit var session: MediaSession
+    private lateinit var crossfade: PlaybackCrossfade
     private lateinit var library: LibraryRepository
     private lateinit var feedback: ArtistFeedbackStore
     private lateinit var stats: ListeningStatsRepository
@@ -73,6 +74,17 @@ class PlaybackService : MediaSessionService() {
     private val neighbourhood = NeighbourhoodRadio(MusicBrainzRepository(), SimilarityRepository())
     // The preferences and the snapshot need a context, and a service's base context is not
     // available while the fields are initialised. They are therefore built in onCreate.
+    private lateinit var spokenAudio: com.mitansh.sidea.data.library.SpokenAudio
+    private lateinit var deviceAudio: com.mitansh.sidea.data.library.DeviceAudio
+    private lateinit var listeningPreferences: com.mitansh.sidea.data.radio.ListeningPreferences
+    private var privateTrack = false
+    private var gapJob: Job? = null
+    private var smartJob: Job? = null
+    private var smartRetryAt = 0L
+    private var beatAnalysis: Job? = null
+    private val beatGrids = linkedMapOf<String, LocalBeatGrid?>()
+    private var recentUids = emptySet<String>()
+    private var broadcastState: Pair<String?, Boolean>? = null
     private lateinit var radioPreferences: com.mitansh.sidea.data.radio.RadioPreferences
     private lateinit var queueSnapshots: QueueSnapshotStore
     private var restoringQueue = false
@@ -119,46 +131,42 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         // The base context is only available from here on.
         radioPreferences = com.mitansh.sidea.data.radio.RadioPreferences.of(this)
+        listeningPreferences = com.mitansh.sidea.data.radio.ListeningPreferences.of(this)
         queueSnapshots = QueueSnapshotStore(this)
+        deviceAudio = com.mitansh.sidea.data.library.DeviceAudio(this)
+        spokenAudio = com.mitansh.sidea.data.library.SpokenAudio(this)
         val db = SideADatabase.get(this)
         library = LibraryRepository(db.historyDao(), db.favoritesDao())
         feedback = ArtistFeedbackStore(SharedPreferencesFeedbackStorage(this))
         stats = ListeningStatsRepository(db.listeningStatsDao())
         quietNotifications = QuietPlaybackNotifications.get(this)
-        player = ExoPlayer.Builder(this)
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
-            .setHandleAudioBecomingNoisy(true)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(
-                OfflineRepository.get(this).playbackDataSourceFactory(
-                    ResolvingDataSourceFactory(SabrRoutingDataSourceFactory(this)) { id ->
-                        val track = tracksById[id] ?: throw IllegalStateException("Track metadata unavailable")
-                        Uri.parse(kotlinx.coroutines.runBlocking(Dispatchers.IO) { catalog.resolveAudio(track).uri })
-                    })))
-            .build()
+        player = createAudioPlayer(handleFocus = true)
+        crossfade = PlaybackCrossfade(player) { createAudioPlayer(handleFocus = false) }
         player.setShuffleOrder(queueShuffleOrder(0))
         sleepTimer = SleepTimerController(SystemClock::elapsedRealtime, { player.pause() }, { state ->
             // Existing WAKE_LOCK permission. Only an armed timer changes the default wake mode;
             // ExoPlayer releases the lock while paused, and elapsedRealtime still advances.
             player.setWakeMode(if (state.mode == SleepTimerCommands.MODE_OFF) C.WAKE_MODE_NONE else C.WAKE_MODE_LOCAL)
+            player.pauseAtEndOfMediaItems = !listeningPreferences.gapless || state.mode == SleepTimerCommands.MODE_END_OF_TRACK
             publishSleepTimer()
-        }, { player.pauseAtEndOfMediaItems }, { player.pauseAtEndOfMediaItems = it })
+        })
         sleepTimerCommands = SleepTimerCommandDispatcher(sleepTimer)
-        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-            .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, true).build()
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 quietNotifications.setPlaybackActive(PlaybackQuietPolicy.isActive(player.playWhenReady,
                     player.mediaItemCount, player.playbackState, player.playbackSuppressionReason))
+                broadcastPlaybackStatus()
             }
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
                 sleepTimer.onTrackTransition(reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                     reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
                 clearRecovery()
-                if (PlaybackFeedbackPolicy.isNegativeFeedback(
+                if (!privateTrack && !listeningPreferences.isPrivate && PlaybackFeedbackPolicy.isNegativeFeedback(
                         PlaybackFeedbackPolicy.changeFor(reason),
                         listening.accumulatedMs,
                         PlaybackFeedbackPolicy.directionFor(activeIndex, player.currentMediaItemIndex))) {
                     activeItem?.let { previous ->
+                        if (tasteExcluded(previous)) return@let
                         val artist = previous.mediaMetadata.artist?.toString().orEmpty()
                         feedback.recordSkip(artist)
                         earlySkips[previous.mediaId] = ((earlySkips[previous.mediaId] ?: 0) + 1).coerceAtMost(10)
@@ -166,14 +174,19 @@ class PlaybackService : MediaSessionService() {
                         scope.launch { stats.recordSkip(skipped) }
                     }
                 }
+                flushListenedTime()
                 activeItem = item
+                privateTrack = listeningPreferences.isPrivate
                 activeIndex = player.currentMediaItemIndex
                 listening.startTrack(player.currentPosition); recorded = false
                 refreshMediaButtons()
             }
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
                 if (!restoringQueue) {
-                    applyQueueOrder(queueOrder.planned(queueOccurrences(), player.currentMediaItemIndex, shuffleModeEnabled))
+                    if (!shuffleModeEnabled) clearSmartShuffle()
+                    val entries = queueOccurrences()
+                    applyQueueOrder(queueOrder.planned(entries, player.currentMediaItemIndex, shuffleModeEnabled,
+                        preferLater = recentOccurrences(entries, playerTimeline())))
                 }
                 saveQueueSnapshot()
                 refreshMediaButtons()
@@ -183,12 +196,32 @@ class PlaybackService : MediaSessionService() {
                 saveQueueSnapshot()
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (!playWhenReady) cancelPendingRecovery()
-                if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM)
+                if (!playWhenReady) {
+                    crossfade.cancel()
+                    cancelPendingRecovery()
+                }
+                if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+                    val timerEnding = sleepTimer.state.mode == SleepTimerCommands.MODE_END_OF_TRACK
                     sleepTimer.onTrackEnded()
+                    if (!timerEnding && !listeningPreferences.gapless && player.hasNextMediaItem()) {
+                        val oldItem = player.currentMediaItem
+                        gapJob?.cancel()
+                        gapJob = scope.launch {
+                            delay(250)
+                            if (!player.playWhenReady && player.currentMediaItem == oldItem &&
+                                sleepTimer.state.mode != SleepTimerCommands.MODE_END_OF_TRACK) player.play()
+                        }
+                    }
+                } else {
+                    gapJob?.cancel()
+                    gapJob = null
+                }
             }
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    if (!crossfade.handingOff) crossfade.cancel()
+                    gapJob?.cancel()
+                    gapJob = null
                     if (oldPosition.mediaItemIndex != newPosition.mediaItemIndex) {
                         sleepTimer.onTrackTransition(automatic = false)
                     } else if (player.duration > 0L && newPosition.positionMs >= player.duration) {
@@ -201,7 +234,7 @@ class PlaybackService : MediaSessionService() {
                     flushPrevious(oldPosition)
                     // A song that reached its end was listened to, even though the play itself was
                     // already recorded when it qualified.
-                    if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                    if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION || crossfade.handingOff) {
                         oldPosition.mediaItem?.let { recordCompletion(it) }
                     }
                 }
@@ -267,6 +300,12 @@ class PlaybackService : MediaSessionService() {
             override fun onPlayerInteractionFinished(mediaSession: MediaSession, controllerInfo: MediaSession.ControllerInfo,
                                                      playerCommands: Player.Commands) {
                 if (playerCommands.contains(Player.COMMAND_PREPARE)) clearRecovery()
+                if (playerCommands.contains(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) ||
+                    playerCommands.contains(Player.COMMAND_SEEK_TO_MEDIA_ITEM)) crossfade.cancel()
+                if (playerCommands.contains(Player.COMMAND_PLAY_PAUSE)) {
+                    gapJob?.cancel()
+                    gapJob = null
+                }
                 if (playerCommands.contains(Player.COMMAND_PLAY_PAUSE) && player.playWhenReady && player.playerError != null) {
                     clearRecovery()
                     player.prepare()
@@ -280,9 +319,11 @@ class PlaybackService : MediaSessionService() {
                                          mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long)
                 : ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
                 recordIfQualified()
+                crossfade.cancel()
                 clearRecovery()
                 radioJob?.cancel(); radioJob = null
                 radioRetryAt = 0L; radioFailures = 0; earlySkips.clear()
+                clearSmartShuffle()
                 activeItem = null; activeIndex = -1
                 queue.begin(mediaItems.map(::trackOf), startIndex)
                 val prepared = mediaItems.map { prepareItem(it, fresh = true) }
@@ -290,7 +331,7 @@ class PlaybackService : MediaSessionService() {
                 val ordered = if (player.shuffleModeEnabled) {
                     val entries = prepared.map { item -> QueueOccurrence(item.mediaMetadata.extras!!.getString(QueueRequest.ID)!!) }
                     val byId = prepared.associateBy { it.mediaMetadata.extras!!.getString(QueueRequest.ID)!! }
-                    queueOrder.planned(entries, startIndex, true).map { byId.getValue(it) }
+                    queueOrder.planned(entries, startIndex, true, preferLater = recentOccurrences(entries, prepared.map(::trackOf))).map { byId.getValue(it) }
                 } else prepared
                 return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(
                     ordered, startIndex, startPositionMs))
@@ -309,6 +350,18 @@ class PlaybackService : MediaSessionService() {
         }
         refreshMediaButtons()
         scope.launch {
+            while (true) {
+                val fadeSeconds = listeningPreferences.crossfadeSeconds
+                val automix = listeningPreferences.automix
+                val enabled = sleepTimer.state.mode == SleepTimerCommands.MODE_OFF &&
+                    player.repeatMode != Player.REPEAT_MODE_ONE && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+                    player.currentMediaItem?.let(::trackOf)?.source != com.mitansh.sidea.core.SOURCE_SPOKEN_AUDIO
+                val beat = if (enabled && automix && player.playWhenReady) upcomingBeatTransition() else null
+                crossfade.tick(fadeSeconds * 1_000L, enabled, beat)
+                delay(if ((fadeSeconds > 0 || automix) && player.playWhenReady) 55L else 500L)
+            }
+        }
+        scope.launch {
             library.observeFavorites().collect { favorites ->
                 likedUids = favorites.mapTo(mutableSetOf()) { it.uid }
                 refreshMediaButtons()
@@ -319,16 +372,87 @@ class PlaybackService : MediaSessionService() {
                 quietNotifications.heartbeat()
                 if (player.isPlaying) {
                     recordIfQualified()
+                    maybeFetchSmartShuffle()
                     maybeFetchRadio()
                     saveQueueSnapshot()
                 }
                 delay(1_000)
             }
         }
+        scope.launch { library.observeHistory().collect { recentUids = it.take(40).mapTo(hashSetOf()) { track -> track.uid } } }
+        var wasOfflineOnly = listeningPreferences.offlineOnly
+        var smartWasEnabled = listeningPreferences.smartShuffle
+        scope.launch {
+            listeningPreferences.revision.collect {
+                player.pauseAtEndOfMediaItems = !listeningPreferences.gapless ||
+                    sleepTimer.state.mode == SleepTimerCommands.MODE_END_OF_TRACK
+                if (smartWasEnabled && !listeningPreferences.smartShuffle) clearSmartShuffle()
+                smartWasEnabled = listeningPreferences.smartShuffle
+                if (listeningPreferences.isPrivate && !privateTrack) {
+                    flushListenedTime()
+                    privateTrack = true
+                }
+                val offlineOnly = listeningPreferences.offlineOnly
+                if (offlineOnly != wasOfflineOnly) {
+                    wasOfflineOnly = offlineOnly
+                    radioJob?.cancel()
+                    if (offlineOnly) {
+                        val track = player.currentMediaItem?.let(::trackOf)
+                        if (track != null && track.source != com.mitansh.sidea.core.SOURCE_DEVICE_AUDIO &&
+                            !OfflineRepository.get(this@PlaybackService).isReadyForOffline(track.id)) player.stop()
+                    } else {
+                        resumeAfterNetworkRecovery()
+                        radioFailures = 0
+                        radioRetryAt = 0
+                    }
+                }
+                broadcastPlaybackStatus()
+            }
+        }
         registerNetworkCallback()
         restoreQueueSnapshot()
         // Songs that qualified earlier may still be waiting for an allowed network.
         scope.launch { OfflineRepository.get(this@PlaybackService).flushPendingAutomatic() }
+    }
+
+    private fun upcomingBeatTransition(): BeatTransition? {
+        val current = player.currentMediaItem ?: return null
+        val nextIndex = player.nextMediaItemIndex
+        if (nextIndex < 0 || current.mediaMetadata.extras?.getString("playlist_id") == null) return null
+        val next = player.getMediaItemAt(nextIndex)
+        val tracks = listOf(trackOf(current), trackOf(next))
+        if (tracks.any { it.source != com.mitansh.sidea.core.SOURCE_DEVICE_AUDIO }) return null
+        if (beatAnalysis?.isActive != true) {
+            val pending = tracks.map { it.id }.distinct().filterNot(beatGrids::containsKey)
+            if (pending.isNotEmpty()) beatAnalysis = scope.launch {
+                val analyzed = withContext(Dispatchers.IO) {
+                    pending.associateWith { id -> deviceAudio.uri(id)?.let { localWaveBeatGrid(this@PlaybackService, it) } }
+                }
+                beatGrids.putAll(analyzed)
+                while (beatGrids.size > 48) beatGrids.remove(beatGrids.keys.first())
+            }
+        }
+        val outgoing = beatGrids[current.mediaId] ?: return null
+        val incoming = beatGrids[next.mediaId] ?: return null
+        return beatTransition(outgoing, incoming, player.duration)
+    }
+
+    private fun createAudioPlayer(handleFocus: Boolean): ExoPlayer {
+        val result = ExoPlayer.Builder(this, playbackRenderers(this) { listeningPreferences.monoAudio })
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), handleFocus)
+            .setHandleAudioBecomingNoisy(handleFocus)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(
+                OfflineRepository.get(this).playbackDataSourceFactory(
+                    ResolvingDataSourceFactory(SabrRoutingDataSourceFactory(this)) { id ->
+                        val track = tracksById[id] ?: throw IllegalStateException("Track metadata unavailable")
+                        if (track.source == com.mitansh.sidea.core.SOURCE_SPOKEN_AUDIO)
+                            spokenAudio.uri(id) ?: throw java.io.IOException("Audio episode link unavailable")
+                        else Uri.parse(kotlinx.coroutines.runBlocking(Dispatchers.IO) { catalog.resolveAudio(track).uri })
+                    })))
+            .build()
+        result.trackSelectionParameters = result.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
+        return result
     }
 
     @Suppress("DEPRECATION") // Bundle.get preserves types, unlike getters that coerce wrong types to defaults.
@@ -388,6 +512,24 @@ class PlaybackService : MediaSessionService() {
         ))
     }
 
+    private fun broadcastPlaybackStatus() {
+        if (!listeningPreferences.broadcastPlayback || listeningPreferences.isPrivate || privateTrack) {
+            broadcastState = null
+            return
+        }
+        val item = player.currentMediaItem
+        val next = item?.mediaId to player.isPlaying
+        if (next == broadcastState) return
+        val action = if (next.first != broadcastState?.first) "com.android.music.metachanged" else "com.android.music.playstatechanged"
+        broadcastState = next
+        sendBroadcast(Intent(action).putExtra("track", item?.mediaMetadata?.title?.toString())
+            .putExtra("artist", item?.mediaMetadata?.artist?.toString()).putExtra("playing", next.second))
+    }
+
+    private fun tasteExcluded(item: MediaItem): Boolean =
+        listeningPreferences.excludesTrack(trackOf(item)) ||
+            item.mediaMetadata.extras?.getString("playlist_id")?.let { listeningPreferences.isTasteExcluded("playlist:"+it) } == true
+
     private fun recordIfQualified(completed: Boolean = false) {
         val item = player.currentMediaItem ?: return
         sampleListenedTime(player.currentPosition)
@@ -398,7 +540,7 @@ class PlaybackService : MediaSessionService() {
         val before = listening.accumulatedMs
         listening.onPlayingPosition(positionMs)
         val delta = listening.accumulatedMs - before
-        if (delta <= 0) return
+        if (delta <= 0 || privateTrack || listeningPreferences.isPrivate) return
         val day = java.time.LocalDate.now().toEpochDay()
         if (day != listenedDay) {
             flushListenedTime()
@@ -413,7 +555,10 @@ class PlaybackService : MediaSessionService() {
         if (ms <= 0) return
         val day = listenedDay
         pendingListenedMs = 0
-        scope.launch { stats.recordDuration(day, ms) }
+        val metadata = activeItem?.mediaMetadata
+        val album = metadata?.albumTitle?.toString()
+        val artist = metadata?.artist?.toString().orEmpty()
+        scope.launch { stats.recordDuration(day, ms, album, artist) }
     }
 
     /** Refresh failed sources while online; only an actual offline connection waits for a network. */
@@ -497,13 +642,16 @@ class PlaybackService : MediaSessionService() {
 
     private fun recordTrack(item: MediaItem, durationMs: Long, completed: Boolean) {
         val duration = durationMs.coerceAtLeast(0)
-        if (recorded || !HistoryPolicy.shouldRecord(listening.accumulatedMs, duration, completed)) return
+        if (recorded || privateTrack || listeningPreferences.isPrivate || !HistoryPolicy.shouldRecord(listening.accumulatedMs, duration, completed)) return
         recorded = true
         val track = trackOf(item).copy(durationMs = duration)
+        val excluded = tasteExcluded(item) || track.source == com.mitansh.sidea.core.SOURCE_SPOKEN_AUDIO
         scope.launch {
             library.recordPlayed(track)
-            feedback.recordQualified(track.artist)
-            stats.recordPlay(track, completed)
+            if (!excluded) feedback.recordQualified(track.artist)
+            stats.recordPlay(track, completed, item.mediaMetadata.extras?.getString("queue_title"), excluded,
+                item.mediaMetadata.extras?.getString("playlist_id")?.let { "playlist:"+it }
+                    ?: item.mediaMetadata.extras?.getString("chart_key"))
             val offline = OfflineRepository.get(this@PlaybackService)
             // Only listens inside the recent window count towards automatic saving, so a song
             // that was played a lot months ago is not treated as frequently played now.
@@ -522,6 +670,7 @@ class PlaybackService : MediaSessionService() {
      * the natural transition flushes the previous track as incomplete.
      */
     private fun recordCompletion(item: MediaItem) {
+        if (privateTrack || listeningPreferences.isPrivate || tasteExcluded(item)) return
         val track = trackOf(item)
         scope.launch { stats.recordCompletion(track) }
     }
@@ -570,7 +719,9 @@ class PlaybackService : MediaSessionService() {
         restoringQueue = true
         try {
             snapshot.items.forEach { tracksById.put(it) }
-            val items = snapshot.items.mapIndexed { index, track -> withOccurrence(mediaItemFor(track), snapshot.occurrences.getOrNull(index) ?: QueueOccurrence()) }
+            val items = snapshot.items.mapIndexed { index, track ->
+                prepareItem(withOccurrence(mediaItemFor(track), snapshot.occurrences.getOrNull(index) ?: QueueOccurrence()))
+            }
             queueOrder.restore(snapshot.canonicalOrder)
             player.setMediaItems(items, snapshot.currentIndex, snapshot.positionMs)
             player.shuffleModeEnabled = snapshot.shuffled
@@ -590,7 +741,7 @@ class PlaybackService : MediaSessionService() {
      * and the queue keeps the variety of what was played most recently.
      */
     private suspend fun tasteProfile(): TasteProfile {
-        val rows = stats.all()
+        val rows = stats.tasteStats(listeningPreferences::isTasteExcluded)
         return TasteProfile(
             playCounts = rows.associate { it.uid to it.playCount },
             completedCounts = rows.associate { it.uid to it.completedCount },
@@ -651,7 +802,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     private suspend fun maybeFetchRadio() {
-        if (!radioPreferences.autoplayEnabled) return
+        if (!radioPreferences.autoplayEnabled || listeningPreferences.offlineOnly ||
+            player.currentMediaItem?.let(::trackOf)?.source != com.mitansh.sidea.core.SOURCE_YOUTUBE) return
         if (player.repeatMode != Player.REPEAT_MODE_OFF || player.mediaItemCount == 0 ||
             player.mediaItemCount - player.currentMediaItemIndex > 3 || radioJob?.isActive == true ||
             radioFailures >= MAX_RADIO_FAILURES || System.currentTimeMillis() < radioRetryAt) return
@@ -699,6 +851,48 @@ class PlaybackService : MediaSessionService() {
         job.invokeOnCompletion { if (radioJob === job) radioJob = null }
     }
 
+    private fun recentOccurrences(entries: List<QueueOccurrence>, tracks: List<Track>): Set<String> =
+        if (!listeningPreferences.fewerRepeats) emptySet() else entries.zip(tracks)
+            .filter { (_, track) -> track.uid in recentUids }.mapTo(hashSetOf()) { (entry, _) -> entry.id }
+
+    private fun clearSmartShuffle() {
+        smartJob?.cancel()
+        smartJob = null
+        smartRetryAt = 0L
+        val current = player.currentMediaItemIndex
+        queueOccurrences().indices.reversed().filter { it > current }.forEach { index ->
+            if (player.getMediaItemAt(index).mediaMetadata.extras?.getString(QueueRequest.ORIGIN) == QueueOrigin.SMART.name)
+                player.removeMediaItem(index)
+        }
+    }
+
+    private fun maybeFetchSmartShuffle() {
+        if (!listeningPreferences.smartShuffle || !player.shuffleModeEnabled || listeningPreferences.offlineOnly ||
+            smartJob?.isActive == true || SystemClock.elapsedRealtime() < smartRetryAt) return
+        val seedItem = player.currentMediaItem ?: return
+        val seed = trackOf(seedItem)
+        if (seed.source != com.mitansh.sidea.core.SOURCE_YOUTUBE) return
+        val pending = queueOccurrences().drop(player.currentMediaItemIndex + 1)
+        if (pending.count { it.origin == QueueOrigin.CONTEXT } < 3 || pending.any { it.origin == QueueOrigin.SMART }) return
+        smartRetryAt = SystemClock.elapsedRealtime() + 30_000L
+        smartJob = scope.launch {
+            val tracks = com.mitansh.sidea.data.youtube.catalogOr(emptyList()) { radio.fetch(seed).tracks }
+            if (!player.shuffleModeEnabled || !listeningPreferences.smartShuffle || player.currentMediaItem != seedItem) return@launch
+            val existing = playerTimeline().mapTo(hashSetOf()) { it.uid }
+            val choices = tracks.filter { it.uid !in existing && !listeningPreferences.excludesTrack(it) && !radioPreferences.isHidden(it.id) }
+                .distinctBy { it.uid }.take(6)
+            val positions = queueOccurrences().mapIndexedNotNull { index, entry ->
+                index.takeIf { index > player.currentMediaItemIndex && entry.origin == QueueOrigin.CONTEXT }
+            }.chunked(3).filter { it.size == 3 }.map { it.last() + 1 }
+            positions.zip(choices).asReversed().forEach { (position, track) ->
+                val occurrence = QueueOccurrence(origin = QueueOrigin.SMART, context = seedItem.mediaMetadata.extras?.getString("queue_title"))
+                player.addMediaItem(position, prepareItem(withOccurrence(mediaItemFor(track), occurrence)))
+            }
+            player.setShuffleOrder(queueShuffleOrder(player.mediaItemCount))
+            saveQueueSnapshot()
+        }
+    }
+
     private fun playerTimeline(): List<Track> = (0 until player.mediaItemCount).map { index ->
         trackOf(player.getMediaItemAt(index))
     }
@@ -707,16 +901,19 @@ class PlaybackService : MediaSessionService() {
         val metadata = item.mediaMetadata
         return Track(item.mediaId, metadata.title?.toString().orEmpty(), metadata.artist?.toString().orEmpty(),
             metadata.durationMs ?: 0L, metadata.artworkUri?.toString(),
-            metadata.extras?.getString("track_source") ?: com.mitansh.sidea.core.SOURCE_YOUTUBE)
+            metadata.extras?.getString("track_source") ?: com.mitansh.sidea.core.SOURCE_YOUTUBE, metadata.albumTitle?.toString())
     }
 
     private fun prepareItem(item: MediaItem, fresh: Boolean = false): MediaItem {
         tracksById.put(trackOf(item))
-        val prepared = item.buildUpon().setUri(Uri.Builder().scheme("sidea-track").appendPath(item.mediaId).build())
+        val track = trackOf(item)
+        val uri = if (track.source == com.mitansh.sidea.core.SOURCE_DEVICE_AUDIO) deviceAudio.uri(track.id) else null
+        val prepared = item.buildUpon().setUri(uri ?: Uri.Builder().scheme("sidea-track").appendPath(item.mediaId).build())
             .setMediaMetadata(item.mediaMetadata.buildUpon().setArtworkUri(
                 com.mitansh.sidea.core.ArtworkUrl.forDisplay(item.mediaMetadata.artworkUri?.toString())?.let(Uri::parse)).build()).build()
         return if (fresh || item.mediaMetadata.extras?.getString(QueueRequest.ID) == null)
-            withOccurrence(prepared, QueueOccurrence(context = item.mediaMetadata.extras?.getString("queue_title"))) else prepared
+            withOccurrence(prepared, QueueOccurrence(context = item.mediaMetadata.extras?.getString("queue_title"),
+                playlistId = item.mediaMetadata.extras?.getString("playlist_id"))) else prepared
     }
 
     private fun withOccurrence(item: MediaItem, occurrence: QueueOccurrence): MediaItem = item.buildUpon()
@@ -724,13 +921,14 @@ class PlaybackService : MediaSessionService() {
             putString(QueueRequest.ID, occurrence.id)
             putString(QueueRequest.ORIGIN, occurrence.origin.name)
             occurrence.context?.let { putString("queue_title", it) }
+            occurrence.playlistId?.let { putString("playlist_id", it) }
         }).build()).build()
 
     private fun queueOccurrences(): List<QueueOccurrence> = (0 until player.mediaItemCount).map {
         val extras = player.getMediaItemAt(it).mediaMetadata.extras
         QueueOccurrence(extras?.getString(QueueRequest.ID).orEmpty(),
             runCatching { QueueOrigin.valueOf(extras?.getString(QueueRequest.ORIGIN).orEmpty()) }.getOrDefault(QueueOrigin.CONTEXT),
-            extras?.getString("queue_title"))
+            extras?.getString("queue_title"), extras?.getString("playlist_id"))
     }
 
     private fun applyQueueOrder(ids: List<String>) {
@@ -766,7 +964,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun mediaItemFor(track: Track): MediaItem = MediaItem.Builder().setMediaId(track.id)
         .setUri(Uri.Builder().scheme("sidea-track").appendPath(track.id).build())
-        .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist)
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).setAlbumTitle(track.album)
             .setDurationMs(track.durationMs).setArtworkUri(com.mitansh.sidea.core.ArtworkUrl.forDisplay(track.artworkUrl)?.let(Uri::parse))
             .setExtras(Bundle().apply { putString("track_source", track.source) }).build()).build()
 
@@ -788,6 +986,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        crossfade.cancel()
         if (::sleepTimer.isInitialized) sleepTimer.close()
         cancelPendingRecovery()
         if (::quietNotifications.isInitialized) quietNotifications.setPlaybackActive(false)

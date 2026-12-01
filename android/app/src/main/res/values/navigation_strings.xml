@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_home">Home</string>
+    <string name="nav_search">Search</string>
+    <string name="nav_library">Your Library</string>
+    <string name="nav_create">Create</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_search">Search settings</string>
+    <string name="settings_playback">Playback</string>
+    <string name="settings_downloads">Downloads</string>
+    <string name="settings_display">Display</string>
+    <string name="settings_privacy">Content &amp; privacy</string>
+    <string name="settings_car">Car</string>
+    <string name="settings_local_audio">Local audio</string>
+    <string name="settings_language">App language</string>
+    <string name="settings_device_language">Use device language</string>
+    <string name="settings_create">Show Create button</string>
+    <string name="settings_create_detail">Show Create in the bottom navigation.</string>
+    <string name="settings_motion">Reduce animations</string>
+    <string name="settings_motion_detail">Use less motion in Spokify.</string>
+    <string name="home_all">All</string>
+    <string name="home_music">Music</string>
+    <string name="home_podcasts">Podcasts</string>
+    <string name="home_books">Audiobooks</string>
+    <string name="home_mixes">Made for you</string>
+    <string name="home_stations">Recommended stations</string>
+    <string name="home_recent">Recently played</string>
+    <string name="home_jump">Jump back in</string>
+</resources>

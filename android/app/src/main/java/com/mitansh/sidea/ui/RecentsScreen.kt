@@ -25,7 +25,7 @@ internal fun RecentsScreen(
     onPlay: (Track) -> Unit, onFavorite: (Track) -> Unit, onDownload: (Track) -> Unit,
     onOpenOlderHistory: () -> Unit,
 ) {
-    val expanded = remember { mutableStateMapOf<Long, Boolean>() }
+    val expanded = remember { mutableStateMapOf<String, Boolean>() }
     val favoriteUids = remember(favorites) { favorites.mapTo(hashSetOf()) { it.uid } }
     val dateFormat = remember { DateTimeFormatter.ofPattern("EEE, d MMM yyyy") }
     Column(Modifier.fillMaxSize().background(SpokifyInk)) {
@@ -36,25 +36,35 @@ internal fun RecentsScreen(
             }
             days.forEach { day ->
                 val dayKey = day.date.toEpochDay()
-                val open = expanded[dayKey] == true
                 val date = day.date.format(dateFormat)
-                val label = "${day.tracks.size} ${if (day.tracks.size == 1) "song" else "songs"} played"
                 item(key = "day:$dayKey") {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        Text(date, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        Row(Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(8.dp)).background(SpokifyElevated)
-                            .motionClickable { expanded[dayKey] = !open }
+                    Text(date, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                }
+                day.sources.forEachIndexed { index, source ->
+                    val key = "day:$dayKey:$index"
+                    val open = expanded[key] == true
+                    val label = source.title ?: "Songs played"
+                    item(key = key) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(8.dp)).background(SpokifyElevated)
+                            .motionClickable { expanded[key] = !open }
                             .semantics { contentDescription = "${if (open) "Collapse" else "Expand"} $label on $date" }
-                            .padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Artwork(day.tracks.first().artworkUrl, null, Modifier.size(44.dp).clip(RoundedCornerShape(4.dp)))
-                            Text(label, color = Color.White, modifier = Modifier.weight(1f))
+                            .padding(10.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Artwork(source.tracks.first().artworkUrl, null, Modifier.size(44.dp).clip(RoundedCornerShape(4.dp)))
+                            Column(Modifier.weight(1f)) {
+                                Text(label, color = Color.White)
+                                Text("${source.tracks.size} plays", color = SpokifyMuted, fontSize = 12.sp)
+                            }
                             Text(if (open) "⌃" else "⌄", color = SpokifyMuted)
                         }
                     }
-                }
-                if (open) items(day.tracks.size, key = { index -> "day:$dayKey:$index" }) { index ->
-                    val track = day.tracks[index]
-                    SongRow(track, track.uid in favoriteUids, { onPlay(track) }, { onFavorite(track) }, onDownload = { onDownload(track) })
+                    if (open) items(source.tracks.size, key = { "$key:$it" }) { i ->
+                        val track = source.tracks[i]
+                        SongRow(track, track.uid in favoriteUids, { onPlay(track) }, { onFavorite(track) },
+                            onDownload = { onDownload(track) })
+                    }
                 }
             }
             item {

@@ -1,11 +1,12 @@
 package com.mitansh.sidea.playback
 
-enum class QueueOrigin { MANUAL, CONTEXT, RADIO }
+enum class QueueOrigin { MANUAL, CONTEXT, SMART, RADIO }
 
 data class QueueOccurrence(
     val id: String = java.util.UUID.randomUUID().toString(),
     val origin: QueueOrigin = QueueOrigin.CONTEXT,
     val context: String? = null,
+    val playlistId: String? = null,
 )
 
 /** Physical successors are the authoritative plan, including while shuffle is enabled.
@@ -35,14 +36,14 @@ class QueueOrderPolicy {
     }
 
     fun planned(entries: List<QueueOccurrence>, current: Int, shuffle: Boolean,
-        random: kotlin.random.Random = kotlin.random.Random.Default): List<String> {
+        random: kotlin.random.Random = kotlin.random.Random.Default, preferLater: Set<String> = emptySet()): List<String> {
         val source = canonicalOrder(entries)
-        if (shuffle) return shuffled(entries, current, random)
+        if (shuffle) return shuffled(entries, current, random, preferLater)
         val start = (current + 1).coerceIn(0, entries.size)
         val pending = entries.drop(start)
         val sources = pending.filter { it.origin != QueueOrigin.MANUAL }.associateBy { it.id }
         return entries.take(start).map { it.id } + pending.filter { it.origin == QueueOrigin.MANUAL }.map { it.id } +
-            listOf(QueueOrigin.CONTEXT, QueueOrigin.RADIO).flatMap { origin ->
+            listOf(QueueOrigin.CONTEXT, QueueOrigin.SMART, QueueOrigin.RADIO).flatMap { origin ->
                 source.filter { sources[it]?.origin == origin }
             }
     }
@@ -52,11 +53,13 @@ class QueueOrderPolicy {
         return if (next) start else start + entries.drop(start).takeWhile { it.origin == QueueOrigin.MANUAL }.size
     }
 
-    fun shuffled(entries: List<QueueOccurrence>, current: Int, random: kotlin.random.Random): List<String> {
+    fun shuffled(entries: List<QueueOccurrence>, current: Int, random: kotlin.random.Random,
+        preferLater: Set<String> = emptySet()): List<String> {
         val start = (current + 1).coerceIn(0, entries.size)
         val pending = entries.drop(start)
         return (entries.take(start) + pending.filter { it.origin == QueueOrigin.MANUAL } +
-            pending.filter { it.origin == QueueOrigin.CONTEXT }.shuffled(random) +
+            pending.filter { it.origin == QueueOrigin.CONTEXT }.shuffled(random).sortedBy { it.id in preferLater } +
+            pending.filter { it.origin == QueueOrigin.SMART } +
             pending.filter { it.origin == QueueOrigin.RADIO }.shuffled(random)).map { it.id }
     }
 
@@ -90,7 +93,8 @@ object QueueRequest {
                 val fields = setOf("op", "id", "title", "artist", "duration", "artwork")
                 if (args.keys != fields && args.keys != fields + "source") return null
                 val source = if ("source" in args) text("source") ?: return null else com.mitansh.sidea.core.SOURCE_YOUTUBE
-                if (source != com.mitansh.sidea.core.SOURCE_YOUTUBE && source != com.mitansh.sidea.core.SOURCE_JIOSAAVN) return null
+                if (!com.mitansh.sidea.core.isDownloadableSource(source) && source != com.mitansh.sidea.core.SOURCE_DEVICE_AUDIO &&
+                    source != com.mitansh.sidea.core.SOURCE_SPOKEN_AUDIO) return null
                 val duration = args["duration"] as? Long ?: return null
                 if (duration < 0 || args["artwork"] !is String) return null
                 val artist = (args["artist"] as? String)?.takeIf { it.length <= 4096 } ?: return null

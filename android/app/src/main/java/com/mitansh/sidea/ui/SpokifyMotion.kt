@@ -55,7 +55,7 @@ private val LocalPlayerExpanded = compositionLocalOf { false }
 private val LocalPlayerDrag = compositionLocalOf<PlayerDrag?> { null }
 
 @Composable
-fun MotionPreference(content: @Composable () -> Unit) {
+fun MotionPreference(reduceMotion: Boolean = false, content: @Composable () -> Unit) {
     val resolver = LocalContext.current.contentResolver
     fun enabled() = Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
     var motion by remember(resolver) { mutableStateOf(enabled()) }
@@ -66,7 +66,7 @@ fun MotionPreference(content: @Composable () -> Unit) {
         resolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, observer)
         onDispose { resolver.unregisterContentObserver(observer) }
     }
-    CompositionLocalProvider(LocalMotionEnabled provides motion, content = content)
+    CompositionLocalProvider(LocalMotionEnabled provides (motion && !reduceMotion), content = content)
 }
 
 @Composable

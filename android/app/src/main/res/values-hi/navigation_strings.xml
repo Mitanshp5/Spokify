@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_home">होम</string>
+    <string name="nav_search">खोजें</string>
+    <string name="nav_library">आपकी लाइब्रेरी</string>
+    <string name="nav_create">बनाएँ</string>
+    <string name="settings_title">सेटिंग्स</string>
+    <string name="settings_search">सेटिंग्स खोजें</string>
+    <string name="settings_playback">प्लेबैक</string>
+    <string name="settings_downloads">डाउनलोड</string>
+    <string name="settings_display">डिस्प्ले</string>
+    <string name="settings_privacy">सामग्री और निजता</string>
+    <string name="settings_car">कार</string>
+    <string name="settings_local_audio">डिवाइस का ऑडियो</string>
+    <string name="settings_language">ऐप की भाषा</string>
+    <string name="settings_device_language">डिवाइस की भाषा इस्तेमाल करें</string>
+    <string name="settings_create">बनाएँ बटन दिखाएँ</string>
+    <string name="settings_create_detail">नीचे दिए गए नेविगेशन में बनाएँ बटन दिखाएँ।</string>
+    <string name="settings_motion">ऐनिमेशन कम करें</string>
+    <string name="settings_motion_detail">Spokify में कम ऐनिमेशन इस्तेमाल करें।</string>
+    <string name="home_all">सभी</string>
+    <string name="home_music">संगीत</string>
+    <string name="home_podcasts">पॉडकास्ट</string>
+    <string name="home_books">ऑडियोबुक</string>
+    <string name="home_mixes">आपके लिए</string>
+    <string name="home_stations">सुझाए गए स्टेशन</string>
+    <string name="home_recent">हाल ही में चलाए गए</string>
+    <string name="home_jump">फिर से सुनें</string>
+</resources>

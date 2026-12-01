@@ -17,16 +17,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mitansh.sidea.R
 
-enum class SpokifyTab(val label: String, val icon: Int, val outline: Int = icon) {
-    HOME("Home", R.drawable.ic_home, R.drawable.ic_home_outline),
-    SEARCH("Search", R.drawable.ic_search),
-    LIBRARY("Your Library", R.drawable.ic_library, R.drawable.ic_library_outline),
+enum class SpokifyTab(val label: String, val labelRes: Int, val icon: Int, val outline: Int = icon) {
+    HOME("Home", R.string.nav_home, R.drawable.ic_home, R.drawable.ic_home_outline),
+    SEARCH("Search", R.string.nav_search, R.drawable.ic_search),
+    LIBRARY("Your Library", R.string.nav_library, R.drawable.ic_library, R.drawable.ic_library_outline),
 }
 
 // Scroll containers add this padding so their final items clear the floating chrome.
@@ -36,15 +37,15 @@ val SpokifyNavigationHeight = 64.dp
 /** Content remains visible through the upper edge, fading to black beneath the labels. */
 @Composable
 fun SpokifyNavigationBar(current: SpokifyTab, onSelect: (SpokifyTab) -> Unit,
-    modifier: Modifier = Modifier, onCreate: () -> Unit = {}) {
+    modifier: Modifier = Modifier, showCreate: Boolean = true, onCreate: () -> Unit = {}) {
     Row(modifier.fillMaxWidth().height(SpokifyNavigationHeight)
         .background(Brush.verticalGradient(0f to Color.Transparent, .3f to Color.Black.copy(alpha = .8f), 1f to Color.Black))
         .selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
         SpokifyTab.entries.forEach { tab ->
-            NavigationDestination(tab.label, if (tab == current) tab.icon else tab.outline,
+            NavigationDestination(stringResource(tab.labelRes), if (tab == current) tab.icon else tab.outline,
                 tab == current, { onSelect(tab) }, Modifier.weight(1f))
         }
-        NavigationDestination("Create", R.drawable.ic_add, false, onCreate, Modifier.weight(1f))
+        if (showCreate) NavigationDestination(stringResource(R.string.nav_create), R.drawable.ic_add, false, onCreate, Modifier.weight(1f))
     }
 }
 

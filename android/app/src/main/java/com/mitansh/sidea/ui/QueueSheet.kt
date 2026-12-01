@@ -65,7 +65,7 @@ fun NowPlayingEqualizerBars(
     modifier: Modifier = Modifier,
     color: Color = SpokifyGreen
 ) {
-    if (!isPlaying) return
+    if (!isPlaying || !LocalMotionEnabled.current) return
     val infiniteTransition = rememberInfiniteTransition(label = "equalizer")
     val h1 by infiniteTransition.animateFloat(
         initialValue = 0.35f, targetValue = 0.95f,
@@ -264,6 +264,7 @@ fun QueueSheet(
                         QueueSection(when (entry.origin) {
                             QueueOrigin.MANUAL -> "Next in queue"
                             QueueOrigin.CONTEXT -> "Next from $context"
+                            QueueOrigin.SMART -> "Smart Shuffle suggestion"
                             QueueOrigin.RADIO -> "Next up: Recommended tracks"
                         })
                     }

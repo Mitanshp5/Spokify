@@ -6,6 +6,16 @@ import kotlinx.coroutines.flow.map
 import java.util.UUID
 
 class PlaylistRepository(private val dao: PlaylistDao) {
+    fun observeFolders(): Flow<List<PlaylistFolder>> = dao.observeFolders()
+    suspend fun createFolder(name: String) = dao.insertFolder(PlaylistFolder(name.trim().also { require(it.isNotEmpty()) }))
+    suspend fun deleteFolder(name: String) = dao.deleteFolder(name)
+    suspend fun moveToFolder(id: String, folder: String?) = dao.moveToFolder(id, folder)
+    suspend fun setPinned(id: String, pinned: Boolean) = dao.setPinned(id, pinned)
+    suspend fun updateDetails(id: String, name: String, description: String, coverFile: String?) =
+        dao.updateDetails(id, name.trim().also { require(it.isNotEmpty()) }, description.trim().ifEmpty { null }, coverFile) != 0
+    suspend fun appendAll(id: String, tracks: List<Track>) = dao.appendAll(id, tracks.map { it.toPlaylistEntry(id, 0) })
+    suspend fun removeEntries(id: String, entries: Set<String>) = dao.removeEntries(id, entries)
+
     fun observePlaylists(): Flow<List<Playlist>> = dao.observePlaylists()
     fun observeEntries(playlistId: String): Flow<List<PlaylistTrackEntry>> = dao.observeEntries(playlistId)
     fun observeMemberships(): Flow<List<PlaylistMembership>> = dao.observeMemberships()

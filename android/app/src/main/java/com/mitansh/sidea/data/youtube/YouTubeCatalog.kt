@@ -28,11 +28,11 @@ class YouTubeCatalog(
         ServiceList.YouTube.suggestionExtractor.suggestionList(query)
     }
 
-    internal fun searchExtractor(query: String): org.schabi.newpipe.extractor.search.SearchExtractor {
+    internal fun searchExtractor(query: String, filter: String = "music_songs"): org.schabi.newpipe.extractor.search.SearchExtractor {
         val factory = ServiceList.YouTube.searchQHFactory
         val songs = factory.availableContentFilter.filterGroups
             .flatMap { it.filterItems.toList() }
-            .first { it.name == "music_songs" }
+            .first { it.name == filter }
         return ServiceList.YouTube.getSearchExtractor(
             factory.fromQuery(query, listOf(songs), emptyList())
         )

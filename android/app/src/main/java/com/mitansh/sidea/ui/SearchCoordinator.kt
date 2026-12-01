@@ -2,6 +2,10 @@ package com.mitansh.sidea.ui
 
 import com.mitansh.sidea.core.Track
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import com.mitansh.sidea.data.youtube.CatalogKind
+import com.mitansh.sidea.data.youtube.catalogOr
+import com.mitansh.sidea.data.youtube.collections
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,6 +26,7 @@ data class SearchUiState(
     val error: String? = null,
     val recent: List<RecentSearch> = emptyList(),
     val suggestions: List<String> = emptyList(),
+    val collections: List<com.mitansh.sidea.data.youtube.CatalogCard> = emptyList(),
 )
 
 class SearchCoordinator(
@@ -29,6 +34,7 @@ class SearchCoordinator(
     private val history: SearchHistory = SearchHistory(),
     private val debounceMs: Long = 350,
     private val completeQuery: suspend (String) -> List<String> = { emptyList() },
+    private val lookupCollections: suspend (String) -> List<com.mitansh.sidea.data.youtube.CatalogCard> = { emptyList() },
     private val lookup: suspend (String) -> List<Track>,
 ) {
     private val mutableState = MutableStateFlow(SearchUiState(recent = history.list()))
@@ -70,6 +76,10 @@ class SearchCoordinator(
                     }
                     if (generation == current) mutableState.value = mutableState.value.copy(suggestions = completions)
                 }
+                if (trimmed.length >= 2) launch {
+                    val collections = lookupCollections(trimmed)
+                    if (generation == current) mutableState.value = mutableState.value.copy(collections = collections)
+                }
                 fetchResults(trimmed, current)
             }
         }
@@ -90,7 +100,16 @@ class SearchCoordinator(
 }
 
 class SearchViewModel(catalog: YouTubeCatalog, history: SearchHistory) : ViewModel() {
-    val searches = SearchCoordinator(viewModelScope, history, completeQuery = catalog::suggestions, lookup = catalog::search)
+    val searches = SearchCoordinator(viewModelScope, history, completeQuery = catalog::suggestions,
+        lookupCollections = { query ->
+            kotlinx.coroutines.coroutineScope {
+                val artists = async { catalogOr(emptyList()) { catalog.collections(query, CatalogKind.ARTIST) } }
+                val releases = async { catalogOr(emptyList()) { catalog.collections(query, CatalogKind.RELEASE) } }
+                val artistCards = artists.await().take(3)
+                val releaseCards = releases.await().take(4)
+                artistCards.take(1) + releaseCards.take(1) + artistCards.drop(1) + releaseCards.drop(1)
+            }
+        }, lookup = catalog::search)
 }
 
 class SearchViewModelFactory(private val catalog: YouTubeCatalog, private val history: SearchHistory) : ViewModelProvider.Factory {

@@ -9,8 +9,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Keep a private copy so the avatar survives picker permission expiry and restarts. */
-class ProfilePhotoStore(private val context: Context) {
-    private val directory get() = File(context.filesDir, "profile-photos")
+class ProfilePhotoStore(private val context: Context, private val folder: String = "profile-photos") {
+    private val directory get() = File(context.filesDir, folder)
 
     fun file(name: String?): File? = name?.takeIf { Regex("[a-f0-9-]+\\.image").matches(it) }
         ?.let { File(directory, it) }?.takeIf(File::isFile)

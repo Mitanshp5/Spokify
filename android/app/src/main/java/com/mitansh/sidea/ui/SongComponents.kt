@@ -13,6 +13,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -36,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import com.mitansh.sidea.R
 import com.mitansh.sidea.core.Track
+import com.mitansh.sidea.core.canDownload
 import com.mitansh.sidea.data.offline.OfflineItem
 import com.mitansh.sidea.data.offline.OfflineStatus
 
@@ -50,6 +53,11 @@ data class SongEnvironment(
     val onManageSave: ((Track) -> Unit)? = null,
     val onPlayNext: ((Track) -> Unit)? = null,
     val onAddToQueue: ((Track) -> Unit)? = null,
+    val onOpenQueue: (() -> Unit)? = null,
+    val onTrackDetails: ((Track, String) -> Unit)? = null,
+    val onTrackSpeed: (() -> Unit)? = null,
+    val tasteExcluded: (Track) -> Boolean = { false },
+    val onToggleTaste: ((Track) -> Unit)? = null,
 )
 
 val LocalSongEnvironment = compositionLocalOf { SongEnvironment() }
@@ -141,18 +149,25 @@ fun SongOptionsSheet(
             }
         }
         HorizontalDivider(color = Color.White.copy(alpha = .08f))
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
         environment.onPlayNext?.let { action ->
             SheetAction("Play next", R.drawable.ic_music) { action(track); dismiss() }
         }
         environment.onAddToQueue?.let { action ->
             SheetAction("Add to queue", R.drawable.ic_add_circle) { action(track); dismiss() }
         }
+        environment.onOpenQueue?.let { action ->
+            SheetAction("View queue", R.drawable.ic_library) { afterDismiss = action; dismiss() }
+        }
+        if (environment.activeUid == track.uid) environment.onTrackSpeed?.let { action ->
+            SheetAction("Playback speed", R.drawable.ic_play) { afterDismiss = action; dismiss() }
+        }
         val manage = environment.onManageSave?.let { action -> { action(track) } } ?: onAddToPlaylist
         SheetAction("Add to playlist", R.drawable.ic_add_circle) {
             if (manage != null) afterDismiss = manage else onFavorite()
             dismiss()
         }
-        if (onDownload != null) {
+        if (onDownload != null && track.canDownload) {
             val label = when (item?.status) {
                 OfflineStatus.COMPLETED -> "Remove download"
                 OfflineStatus.QUEUED, OfflineStatus.DOWNLOADING, OfflineStatus.WAITING, OfflineStatus.STOPPED -> "Cancel download"
@@ -169,8 +184,20 @@ fun SongOptionsSheet(
             }
         }
         onHide?.let { SheetAction("Don't recommend this song", R.drawable.ic_close) { it(); dismiss() } }
+        environment.onToggleTaste?.let { toggle ->
+            val label = if (environment.tasteExcluded(track)) "Include in taste profile" else "Exclude from taste profile"
+            SheetAction(label, R.drawable.ic_check) { toggle(track); dismiss() }
+        }
+        environment.onTrackDetails?.takeIf { track.canDownload }?.let { open ->
+            SheetAction("Open artist", R.drawable.ic_music) { afterDismiss = { open(track, "artist") }; dismiss() }
+            SheetAction("Open release", R.drawable.ic_library) { afterDismiss = { open(track, "album") }; dismiss() }
+            SheetAction("View song credits", R.drawable.ic_info) { afterDismiss = { open(track, "credits") }; dismiss() }
+            SheetAction("Explore song connections", R.drawable.ic_info) { afterDismiss = { open(track, "connections") }; dismiss() }
+            SheetAction("Go to song radio", R.drawable.ic_play) { afterDismiss = { open(track, "station") }; dismiss() }
+        }
         extraActions()
         Spacer(Modifier.height(24.dp))
+        }
     }
 }
 
@@ -229,7 +256,7 @@ fun SongList(
     onPlayAt: ((Int) -> Unit)? = null,
     header: (@Composable () -> Unit)? = null,
 ) {
-    if (tracks.isEmpty()) {
+    if (tracks.isEmpty() && header == null) {
         emptyMessage?.let { Text(it, color = SpokifyMuted, modifier = Modifier.padding(24.dp)) }
         return
     }

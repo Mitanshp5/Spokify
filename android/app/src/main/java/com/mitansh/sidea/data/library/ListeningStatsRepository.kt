@@ -37,12 +37,13 @@ class ListeningStatsRepository(
         val oldest = WeeklyListening.startOfWeek(today).minusWeeks(4)
         val start = oldest.atStartOfDay(zone).toInstant().toEpochMilli()
         val end = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-        combine(dao.observeAll(), dao.observeWindowPlays(start, end), dao.observeDays(oldest.toEpochDay(), today.toEpochDay())) { stats, sessions, days ->
-            WeeklyListening.summarize(today, zone, stats, sessions, days)
+        combine(dao.observeAll(), dao.observeWindowPlays(start, end), dao.observeDays(oldest.toEpochDay(), today.toEpochDay()),
+            dao.observeAlbums(oldest.toEpochDay(), today.toEpochDay())) { stats, sessions, days, albums ->
+            WeeklyListening.summarize(today, zone, stats, sessions, days, albums)
         }
     }.distinctUntilChanged()
 
-    suspend fun recordDuration(day: Long, ms: Long) = dao.recordDuration(day, ms)
+    suspend fun recordDuration(day: Long, ms: Long, album: String?, artist: String) = dao.recordDuration(day, ms, album, artist)
 
     fun observeRecents(): Flow<List<RecentListeningDay>> = combine(dao.observeAll(), dao.observeLatestPlays()) { stats, events ->
         groupRecentListening(stats, events, java.time.ZoneId.systemDefault())
@@ -59,6 +60,22 @@ class ListeningStatsRepository(
     }.distinctUntilChanged()
 
     suspend fun all(): List<ListeningStatEntry> = dao.all()
+
+    suspend fun tasteStats(excluded: (String) -> Boolean, daypart: Int? = null): List<ListeningStatEntry> {
+        val cutoff = clock() - OnRepeatPolicy.WINDOW_MS
+        val events = dao.tastePlays(cutoff).filterNot {
+            it.tasteExcluded || excluded(it.uid) || it.sourceId?.let(excluded) == true
+        }.filter {
+            daypart == null || java.time.Instant.ofEpochMilli(it.playedAtEpochMs)
+                .atZone(java.time.ZoneId.systemDefault()).hour / 6 == daypart
+        }.groupBy { it.uid }
+        return dao.all().mapNotNull { row ->
+            val plays = events[row.uid].orEmpty()
+            if (plays.isEmpty()) null
+            else row.copy(playCount = plays.size, completedCount = row.completedCount.coerceAtMost(plays.size),
+                lastPlayedAtEpochMs = plays.maxOf { it.playedAtEpochMs })
+        }
+    }
 
     suspend fun find(uid: String): ListeningStatEntry? = dao.find(uid)
 
@@ -84,7 +101,8 @@ class ListeningStatsRepository(
     }
 
     /** Records a qualified listen and returns the track's new play count. */
-    suspend fun recordPlay(track: Track, completed: Boolean): Int {
+    suspend fun recordPlay(track: Track, completed: Boolean, sourceTitle: String? = null,
+        excluded: Boolean = false, sourceId: String? = null): Int {
         val now = clock()
         val entry = ListeningStatEntry(
             uid = track.uid,
@@ -99,7 +117,7 @@ class ListeningStatsRepository(
             firstPlayedAtEpochMs = now,
             lastPlayedAtEpochMs = now,
         )
-        return dao.recordQualified(entry, completed)
+        return dao.recordQualified(entry, completed, sourceTitle, excluded, sourceId)
     }
 
     /**

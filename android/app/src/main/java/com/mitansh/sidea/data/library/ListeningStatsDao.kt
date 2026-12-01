@@ -46,11 +46,26 @@ abstract class ListeningStatsDao {
     @Query("SELECT * FROM listening_plays WHERE playedAtEpochMs >= :start AND playedAtEpochMs < :end")
     abstract fun observeWindowPlays(start: Long, end: Long): Flow<List<ListeningPlayEntry>>
 
+    @Query("SELECT * FROM listening_plays WHERE playedAtEpochMs >= :cutoff ORDER BY playedAtEpochMs DESC")
+    abstract suspend fun tastePlays(cutoff: Long): List<ListeningPlayEntry>
+
     @Query("SELECT * FROM listening_plays ORDER BY playedAtEpochMs DESC, id DESC LIMIT 200")
     abstract fun observeLatestPlays(): Flow<List<ListeningPlayEntry>>
 
     @Query("SELECT * FROM listening_days WHERE epochDay BETWEEN :start AND :end")
     abstract fun observeDays(start: Long, end: Long): Flow<List<ListeningDay>>
+
+    @Query("SELECT * FROM listening_album_days WHERE epochDay BETWEEN :start AND :end")
+    abstract fun observeAlbums(start: Long, end: Long): Flow<List<ListeningAlbumDay>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    protected abstract suspend fun insertAlbumDay(row: ListeningAlbumDay): Long
+
+    @Query("UPDATE listening_album_days SET listenedMs = listenedMs + :ms WHERE epochDay = :day AND title = :album AND artist = :artist")
+    protected abstract suspend fun addAlbumDuration(day: Long, album: String, artist: String, ms: Long)
+
+    @Query("DELETE FROM listening_album_days WHERE epochDay < :day")
+    protected abstract suspend fun trimAlbums(day: Long)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     protected abstract suspend fun insertDay(day: ListeningDay): Long
@@ -65,14 +80,21 @@ abstract class ListeningStatsDao {
     protected abstract suspend fun clearDays()
 
     @Transaction
-    open suspend fun recordDuration(day: Long, ms: Long) {
+    open suspend fun recordDuration(day: Long, ms: Long, album: String? = null, artist: String = "") {
         if (ms <= 0) return
         if (insertDay(ListeningDay(day, ms)) == -1L) addToDay(day, ms)
+        if (!album.isNullOrBlank()) {
+            if (insertAlbumDay(ListeningAlbumDay(day, album, artist, ms)) == -1L) addAlbumDuration(day, album, artist, ms)
+            trimAlbums(day - 35)
+        }
         trimDays(day - 35)
     }
 
     @Transaction
-    open suspend fun recordQualified(metadata: ListeningStatEntry, completed: Boolean): Int {
+    open suspend fun recordQualified(
+        metadata: ListeningStatEntry, completed: Boolean, sourceTitle: String? = null,
+        excluded: Boolean = false, sourceId: String? = null,
+    ): Int {
         val previous = find(metadata.uid)
         val row = metadata.copy(
             playCount = (previous?.playCount ?: 0) + 1,
@@ -81,7 +103,8 @@ abstract class ListeningStatsDao {
             firstPlayedAtEpochMs = previous?.firstPlayedAtEpochMs ?: metadata.lastPlayedAtEpochMs,
         )
         upsert(row)
-        insertPlay(ListeningPlayEntry(uid = row.uid, playedAtEpochMs = row.lastPlayedAtEpochMs))
+        insertPlay(ListeningPlayEntry(uid = row.uid, playedAtEpochMs = row.lastPlayedAtEpochMs,
+            sourceTitle = sourceTitle, sourceId = sourceId, tasteExcluded = excluded))
         // Keep a small buffer beyond the playlist's rolling window.
         trimPlays(row.lastPlayedAtEpochMs - OnRepeatPolicy.WINDOW_MS - 5L * 24 * 60 * 60 * 1000)
         return row.playCount
@@ -103,5 +126,5 @@ abstract class ListeningStatsDao {
     }
 
     @Transaction
-    open suspend fun clear() { clearStats(); clearPlays(); clearDays() }
+    open suspend fun clear() { clearStats(); clearPlays(); clearDays(); trimAlbums(Long.MAX_VALUE) }
 }

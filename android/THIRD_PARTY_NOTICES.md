@@ -22,3 +22,8 @@ The player attributes lyrics to LRCLIB. Loaded lyrics are cached locally for
 offline viewing; availability and synchronization depend on the recording's
 metadata and the lyrics contributed to that service. No lyrics are bundled
 with the application.
+
+## Playlist QR codes
+
+ZXing Core, copyright ZXing authors, is used under the Apache License 2.0.
+License text and source are available at https://github.com/zxing/zxing.

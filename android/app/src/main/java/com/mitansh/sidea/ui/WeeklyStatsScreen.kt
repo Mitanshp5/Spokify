@@ -13,6 +13,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -35,11 +38,27 @@ internal fun WeeklyStatsScreen(
     onOpenDetail: (String) -> Unit, onOpenWeek: (LocalDate) -> Unit,
 ) {
     var help by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
+    var shareFailed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val songs = week?.rankings?.songs.orEmpty()
     val artists = week?.rankings?.artists.orEmpty().filter { it.first.isNotBlank() }
     val title = when (detail) { "top-songs" -> "Top songs"; "top-artists" -> "Top artists"; else -> "Listening stats" }
     Column(Modifier.fillMaxSize().background(SpokifyInk)) {
-        ScreenHeader(title, onBack)
+        ScreenHeader(title, onBack, actions = {
+            if (week != null && detail == null && (week.rankings.plays > 0 || week.listenedMs != null)) {
+                TextButton(enabled = !sharing, onClick = {
+                    sharing = true
+                    scope.launch {
+                        try { shareListeningWeek(context, week) }
+                        catch (cancel: CancellationException) { throw cancel }
+                        catch (_: Exception) { shareFailed = true }
+                        finally { sharing = false }
+                    }
+                }) { Text("Share") }
+            }
+        })
         if (week == null) return@Column
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp + LocalBottomContentPadding.current),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -85,6 +104,17 @@ internal fun WeeklyStatsScreen(
                             StatTile("Top song", track?.title ?: "Not yet", track?.artworkUrl,
                                 modifier = Modifier.weight(1f), onClick = if (track != null) { { onOpenDetail("top-songs") } } else null)
                         }
+                    }
+                    if (shareFailed) item { Text("Couldn't share the card. Try again.", color = MaterialTheme.colorScheme.error) }
+                    val topAlbum = week.topAlbum
+                    if (topAlbum != null) item {
+                        StatTile("Album you heard most", topAlbum.title)
+                        Text(topAlbum.artist + " · " + (topAlbum.listenedMs / 60_000) + " min", color = SpokifyMuted,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                    }
+                    if (artists.size > 1) item {
+                        val (first, second) = artists.take(2).map { it.first }
+                        StatTile("Your top artist pairing", first + " + " + second)
                     }
                     if (songs.isEmpty()) item { Text("Keep listening to see your top songs and artists.", color = SpokifyMuted) }
                     if (isCurrent && past.isNotEmpty()) {

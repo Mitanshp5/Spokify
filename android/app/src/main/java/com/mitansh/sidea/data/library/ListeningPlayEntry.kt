@@ -10,6 +10,9 @@ data class ListeningPlayEntry(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val uid: String,
     val playedAtEpochMs: Long,
+    val sourceTitle: String? = null,
+    val sourceId: String? = null,
+    @androidx.room.ColumnInfo(defaultValue = "0") val tasteExcluded: Boolean = false,
 )
 
 data class RecentPlayCount(val uid: String, val playCount: Int, val lastPlayedAtEpochMs: Long)

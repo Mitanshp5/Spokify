@@ -37,6 +37,7 @@ internal object OfflineCacheKeys : CacheKeyFactory {
 internal class OfflineRoutingDataSourceFactory(
     private val cache: Cache,
     private val hasCompleteMedia: (String) -> Boolean,
+    private val offlineOnly: () -> Boolean,
     private val upstream: DataSource.Factory,
 ) : DataSource.Factory {
 
@@ -59,6 +60,7 @@ internal class OfflineRoutingDataSourceFactory(
         override fun open(dataSpec: DataSpec): Long {
             val id = OfflineRoutePolicy.trackId(dataSpec.uri.toString())
             val offline = id != null && hasCompleteMedia(id)
+            if (id != null && !offline && offlineOnly()) throw IOException("This track needs to be downloaded for offline mode")
             val source = (if (offline) cacheFactory.createDataSource() else streaming).also { active = it }
             listeners.forEach(source::addTransferListener)
             return source.open(dataSpec)

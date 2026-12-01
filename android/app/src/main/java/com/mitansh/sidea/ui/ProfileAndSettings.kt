@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -89,7 +90,7 @@ fun ProfileButton(onClick: () -> Unit, modifier: Modifier = Modifier.size(34.dp)
 
 @Composable
 fun ProfileNavigation(drawerState: DrawerState, onRecents: () -> Unit, onCapsule: () -> Unit, onSettings: () -> Unit,
-    updates: AppUpdateViewModel, onUpdates: () -> Unit, content: @Composable () -> Unit) {
+    updates: AppUpdateViewModel, onUpdates: () -> Unit, onActivityUpdates: () -> Unit = {}, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("local-profile", android.content.Context.MODE_PRIVATE) }
     val photos = remember(context) { ProfilePhotoStore(context.applicationContext) }
@@ -141,6 +142,7 @@ fun ProfileNavigation(drawerState: DrawerState, onRecents: () -> Unit, onCapsule
                     DrawerDestination("Listening stats", R.drawable.ic_stats) { navigate(onCapsule) }
                     DrawerDestination("Recents", R.drawable.ic_history) { navigate(onRecents) }
                     DrawerDestination("Settings and privacy", R.drawable.ic_settings) { navigate(onSettings) }
+                    DrawerDestination("Your Updates", R.drawable.ic_bell) { navigate(onActivityUpdates) }
                     UpdateDrawerDestination(updates) { navigate(onUpdates) }
                     Spacer(Modifier.weight(1f))
                     Text("Spokify · Your music stays with you", color = SpokifyMuted, fontSize = 12.sp, modifier = Modifier.padding(16.dp))
@@ -220,7 +222,12 @@ fun SettingsRow(title: String, subtitle: String, icon: Int, showUpdateDot: Boole
 @Composable
 fun SettingsScreen(onBack: () -> Unit, onPlayback: () -> Unit, onDownloads: () -> Unit, onOffline: () -> Unit,
     onImport: () -> Unit, onUpdates: () -> Unit, historyCount: Int, onClearHistory: () -> Unit,
-    playerVisible: Boolean = false) {
+    playerVisible: Boolean = false,
+    onPreferences: () -> Unit = {},
+    onDisplay: () -> Unit = {},
+    onCar: () -> Unit = {},
+    onLocalAudio: () -> Unit = {},
+) {
     val context = LocalContext.current
     val updateAvailable = LocalAvailableUpdate.current?.collectAsStateWithLifecycle()?.value == true
     var filter by remember { mutableStateOf("") }
@@ -231,11 +238,11 @@ fun SettingsScreen(onBack: () -> Unit, onPlayback: () -> Unit, onDownloads: () -
     Column(Modifier.fillMaxSize().background(SpokifyInk)) {
         Row(Modifier.background(Color(0xFF272727)).fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
             MotionIconButton(onClick = onBack) { Icon(painterResource(R.drawable.ic_back), "Go back", tint = Color.White) }
-            Text("Settings", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold,
+            Text(stringResource(R.string.settings_title), color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
             MotionIconButton(onClick = { searching = !searching; filter = "" }) { Icon(painterResource(R.drawable.ic_search), "Search settings", tint = Color.White) }
         }
-        if (searching) TextField(filter, { filter = it }, label = { Text("Search settings") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(16.dp))
+        if (searching) TextField(filter, { filter = it }, label = { Text(stringResource(R.string.settings_search)) }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(16.dp))
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp + LocalBottomContentPadding.current)) {
             if (filter.isBlank()) item {
                 Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -251,7 +258,19 @@ fun SettingsScreen(onBack: () -> Unit, onPlayback: () -> Unit, onDownloads: () -
                     }
                 }
             }
-            if ("Playback Autoplay Quiet notifications".contains(filter, true)) item { SettingsRow("Playback", "Autoplay · Quiet notifications", R.drawable.ic_play, onClick = onPlayback) }
+            if ("Playback Autoplay Quiet notifications".contains(filter, true)) item { SettingsRow(stringResource(R.string.settings_playback), "Autoplay · Quiet notifications", R.drawable.ic_play, onClick = onPlayback) }
+            if ("Content preferences Private session Recommendation languages".contains(filter, true)) item {
+                SettingsRow(stringResource(R.string.settings_privacy), "Private session · Recommendation languages", R.drawable.ic_music, onClick = onPreferences)
+            }
+            if ("Display Create Reduce animations".contains(filter, true)) item {
+                SettingsRow(stringResource(R.string.settings_display), "Create button · Motion", R.drawable.ic_grid, onClick = onDisplay)
+            }
+            if ("Local audio files".contains(filter, true)) item {
+                SettingsRow(stringResource(R.string.settings_local_audio), "Play files from this device", R.drawable.ic_music, onClick = onLocalAudio)
+            }
+            if ("Car navigation driving".contains(filter, true)) item {
+                SettingsRow(stringResource(R.string.settings_car), "Driving preferences", R.drawable.ic_play, onClick = onCar)
+            }
             if ("Notifications".contains(filter, true)) item { SettingsRow("Notifications", "Playback controls and notification permissions", R.drawable.ic_bell) {
                 context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             } }

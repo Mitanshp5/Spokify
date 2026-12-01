@@ -76,6 +76,8 @@ class OfflineRepository private constructor(context: Context) {
     private val _state = MutableStateFlow(OfflineState(automaticEnabled = automaticEnabled(), storageLimitBytes = storageLimitBytes()))
     val state: StateFlow<OfflineState> = _state.asStateFlow()
 
+    private val listeningPreferences = com.mitansh.sidea.data.radio.ListeningPreferences.of(appContext)
+
     private val listener = object : DownloadManager.Listener {
         override fun onInitialized(downloadManager: DownloadManager) = refresh()
         override fun onDownloadChanged(downloadManager: DownloadManager, download: Download, finalException: Exception?) = refresh()
@@ -94,6 +96,19 @@ class OfflineRepository private constructor(context: Context) {
         manager.addListener(listener)
         downloadManager = manager
         applyRequirements()
+        scope.launch {
+            var pausedForOffline = false
+            listeningPreferences.revision.collect {
+                if (listeningPreferences.offlineOnly) {
+                    downloadManager.pauseDownloads()
+                    pausedForOffline = true
+                } else if (pausedForOffline) {
+                    pausedForOffline = false
+                    downloadManager.resumeDownloads()
+                    flushPendingAutomatic()
+                }
+            }
+        }
         refresh()
         // Media3 does not dispatch a state-change callback for every progress update.
         scope.launch {
@@ -150,7 +165,10 @@ class OfflineRepository private constructor(context: Context) {
      * This is the only integration playback needs from the offline layer.
      */
     fun playbackDataSourceFactory(upstream: DataSource.Factory): DataSource.Factory =
-        OfflineRoutingDataSourceFactory(cache, { id -> findDownload(id)?.let(::isCompleteOnDisk) == true }) { upstream.createDataSource() }
+        OfflineRoutingDataSourceFactory(cache, { id -> findDownload(id)?.let(::isCompleteOnDisk) == true },
+            { listeningPreferences.offlineOnly }, upstream)
+
+    fun isReadyForOffline(id: String): Boolean = findDownload(id)?.let(::isCompleteOnDisk) == true
 
     /** Called on the playback loader, so cold-start routing never depends on a UI refresh. */
     private fun isCompleteOnDisk(download: Download): Boolean {
@@ -163,6 +181,7 @@ class OfflineRepository private constructor(context: Context) {
 
     /** Queues a download. Automatic requests are gated by [AutomaticDownloadPolicy]. */
     fun enqueue(track: Track, automatic: Boolean = false) {
+        if (!com.mitansh.sidea.core.isDownloadableSource(track.source)) return
         val existing = _state.value.items.firstOrNull { it.id == track.id }
         if (existing != null) {
             if (!automatic && existing.automatic) promoteToManual(track.id)
@@ -352,6 +371,7 @@ class OfflineRepository private constructor(context: Context) {
      * on the songs the user actually listens to most.
      */
     suspend fun flushPendingAutomatic() {
+        if (listeningPreferences.offlineOnly) return
         withContext(Dispatchers.IO) {
             if (!automaticEnabled()) return@withContext
             if (!isUnmeteredOnline()) return@withContext
@@ -413,6 +433,7 @@ class OfflineRepository private constructor(context: Context) {
     // --- Internals ---
 
     private suspend fun enqueueInternal(track: Track, automatic: Boolean, allowExisting: Boolean): Boolean {
+        if (!com.mitansh.sidea.core.isDownloadableSource(track.source)) return false
         if (!allowExisting && findDownload(track.id) != null) return false
         if (automatic) {
             if (!automaticEnabled()) return false
@@ -442,11 +463,14 @@ class OfflineRepository private constructor(context: Context) {
         null
     }
 
-    private fun resolveToUri(id: String): Uri = Uri.parse(
+    private fun resolveToUri(id: String): Uri {
+        if (listeningPreferences.offlineOnly) throw java.io.IOException("Offline mode is on")
+        return Uri.parse(
         runBlocking(Dispatchers.IO) { YouTubeCatalog().resolveAudio(Track(id, "", "")).uri },
     )
 
     // --- State ---
+    }
 
     private fun refresh() {
         scope.launch {

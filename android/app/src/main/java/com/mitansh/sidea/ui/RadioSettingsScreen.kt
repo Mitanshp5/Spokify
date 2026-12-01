@@ -34,10 +34,12 @@ fun RadioSettingsScreen(
     onReset: () -> Unit,
     onBack: () -> Unit = {},
     modifier: Modifier = Modifier.fillMaxSize(),
+    controls: @Composable () -> Unit = {},
 ) {
     Column(modifier.verticalScroll(rememberScrollState()).padding(bottom = LocalBottomContentPadding.current)) {
         ScreenHeader(title = "Listening preferences", onBack = onBack)
         QuietNotificationControls()
+        controls()
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,

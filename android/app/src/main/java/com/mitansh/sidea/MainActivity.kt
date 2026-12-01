@@ -2,6 +2,13 @@ package com.mitansh.sidea
 
 import androidx.activity.compose.BackHandler
 import com.mitansh.sidea.core.Connectivity
+import com.mitansh.sidea.data.radio.ListeningPreferences
+import com.mitansh.sidea.ui.PreferencePage
+import com.mitansh.sidea.ui.AppLanguage
+import com.mitansh.sidea.ui.ListeningSwitch
+import com.mitansh.sidea.ui.StorageBreakdown
+import com.mitansh.sidea.ui.DeviceAudioScreen
+import com.mitansh.sidea.ui.SpokenAudioScreen
 import com.mitansh.sidea.ui.LocalSongEnvironment
 import com.mitansh.sidea.ui.SongEnvironment
 import com.mitansh.sidea.ui.OfflineReadyScreen
@@ -30,6 +37,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import com.mitansh.sidea.ui.LocalBottomContentPadding
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.semantics
@@ -56,6 +64,14 @@ import com.mitansh.sidea.data.library.LibraryRepository
 import com.mitansh.sidea.data.library.PlaylistRepository
 import com.mitansh.sidea.data.library.SideADatabase
 import com.mitansh.sidea.data.youtube.YouTubeCatalog
+import com.mitansh.sidea.data.youtube.CatalogCard
+import com.mitansh.sidea.data.youtube.CatalogKind
+import com.mitansh.sidea.data.youtube.CatalogLibrary
+import com.mitansh.sidea.data.youtube.PersonalMix
+import com.mitansh.sidea.data.youtube.PersonalMixes
+import com.mitansh.sidea.data.youtube.recommendationLanguages
+import com.mitansh.sidea.ui.CatalogScreen
+import com.mitansh.sidea.ui.RecordingDetailsScreen
 import com.mitansh.sidea.playback.PlaybackService
 import com.mitansh.sidea.ui.formatPlaybackTime
 import com.mitansh.sidea.ui.HomeScreen
@@ -69,6 +85,12 @@ import com.mitansh.sidea.core.SOURCE_YOUTUBE
 import com.mitansh.sidea.ui.LibraryScreen
 import com.mitansh.sidea.ui.PlaylistCard
 import com.mitansh.sidea.ui.PlaylistScreen
+import com.mitansh.sidea.ui.PlaylistAddScreen
+import com.mitansh.sidea.ui.PlaylistDetailsDialog
+import com.mitansh.sidea.ui.ProfilePhotoStore
+import com.mitansh.sidea.ui.PlaylistChoiceDialog
+import com.mitansh.sidea.ui.PlaylistQrDialog
+import com.mitansh.sidea.ui.sharePlaylist
 import com.mitansh.sidea.ui.CollectionScreen
 import com.mitansh.sidea.ui.OnRepeatScreen
 import com.mitansh.sidea.data.library.ListeningStatsRepository
@@ -101,6 +123,9 @@ import com.mitansh.sidea.ui.rememberSleepTimer
 
 private const val POSITION_TICK_MS = 500L
 
+
+private data class CatalogDestination(val kind: CatalogKind, val card: CatalogCard? = null, val track: Track? = null)
+
 private data class PlayerUiSnapshot(
     val current: Track? = null,
     val isPlaying: Boolean = false,
@@ -124,6 +149,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var playlists: PlaylistRepository
     private lateinit var offline: com.mitansh.sidea.data.offline.OfflineRepository
     private lateinit var updates: com.mitansh.sidea.updates.AppUpdateViewModel
+
+    override fun attachBaseContext(newBase: android.content.Context) = super.attachBaseContext(AppLanguage.wrap(newBase))
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -177,19 +204,66 @@ private fun SpokifyApp(
     notificationOpen: Long,
     updates: com.mitansh.sidea.updates.AppUpdateViewModel,
 ) {
+    val listeningPreferences = remember(context) { ListeningPreferences.of(context) }
+    val preferenceRevision by listeningPreferences.revision.collectAsStateWithLifecycle()
+    val offlineOnly = remember(preferenceRevision) { listeningPreferences.offlineOnly }
+    val hideCreate = remember(preferenceRevision) { listeningPreferences.hideCreate }
+    val reduceMotion = remember(preferenceRevision) { listeningPreferences.reduceAnimations }
+    val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+    val activityWindow = activity?.window
+    val uiMode = androidx.compose.ui.platform.LocalConfiguration.current.uiMode
+    val keepScreenAwake = remember(preferenceRevision, uiMode) {
+        listeningPreferences.keepAwakeInCar &&
+            uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK == android.content.res.Configuration.UI_MODE_TYPE_CAR
+    }
+    DisposableEffect(activityWindow, keepScreenAwake) {
+        if (keepScreenAwake) activityWindow?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose {
+            if (keepScreenAwake) activityWindow?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+    var showSpeed by rememberSaveable { mutableStateOf(false) }
+    var detailTrack by remember { mutableStateOf<Track?>(null) }
+    val catalogTrail = remember { mutableStateListOf<CatalogDestination>() }
+    val spokenAudio = remember(context) { com.mitansh.sidea.data.library.SpokenAudio(context) }
+    val deviceAudio = remember(context) { com.mitansh.sidea.data.library.DeviceAudio(context) }
+    val catalogLibrary = remember(context) { CatalogLibrary(context) }
+    val savedCollections by catalogLibrary.saved.collectAsStateWithLifecycle()
+    val savedReleaseTracks by catalogLibrary.savedReleaseTracks.collectAsStateWithLifecycle()
+    val musicBrainz = remember { com.mitansh.sidea.data.similar.MusicBrainzRepository() }
+    var detailAttempt by remember { mutableIntStateOf(0) }
+    var selectedMix by rememberSaveable { mutableStateOf(PersonalMix.DAILY) }
+    var artistStation by rememberSaveable { mutableStateOf(false) }
+    val songRadio = remember { com.mitansh.sidea.data.youtube.SongRadioRepository() }
     var tab by rememberSaveable { mutableStateOf(SpokifyTab.HOME) }
     var searchFocusRequested by remember { mutableStateOf(false) }
     var section by rememberSaveable { mutableStateOf<String?>(if (Connectivity.isOnline(context)) null else "offline") }
     var sectionParent by rememberSaveable { mutableStateOf<String?>(null) }
     fun backSection() {
+        if (section == "catalog" && catalogTrail.size > 1) {
+            catalogTrail.removeAt(catalogTrail.lastIndex)
+            return
+        }
+        if (section == "catalog") catalogTrail.clear()
         section = sectionParent
         sectionParent = if (section == "stats-week") "capsule" else null
     }
     fun settingsChild(target: String) { sectionParent = "settings"; section = target }
+    fun showCatalog(destination: CatalogDestination) {
+        if (section != "catalog") {
+            catalogTrail.clear()
+            sectionParent = section
+        }
+        if (catalogTrail.lastOrNull() != destination) catalogTrail += destination
+        section = "catalog"
+    }
     var expanded by rememberSaveable { mutableStateOf(false) }
     var selectedPlaylist by rememberSaveable { mutableStateOf<String?>(null) }
     var playlistName by rememberSaveable { mutableStateOf("") }
     var renameName by rememberSaveable { mutableStateOf("") }
+    var playlistOptionsId by rememberSaveable { mutableStateOf<String?>(null) }
+    var playlistOptions by rememberSaveable { mutableStateOf<String?>(null) }
+    val covers = remember(context) { ProfilePhotoStore(context, "playlist-covers") }
     var dialog by rememberSaveable { mutableStateOf<String?>(null) }
     var addTrack by remember { mutableStateOf<Track?>(null) }
     var showCreate by rememberSaveable { mutableStateOf(false) }
@@ -218,17 +292,29 @@ private fun SpokifyApp(
     val history by remember(library) { library.observeHistory() }.collectAsStateWithLifecycle(initialValue = emptyList())
     val favorites by remember(library) { library.observeFavorites() }.collectAsStateWithLifecycle(initialValue = emptyList())
     val listeningStats = remember(context) { ListeningStatsRepository(SideADatabase.get(context).listeningStatsDao()) }
+    val personalMixes = remember(catalog, songRadio, musicBrainz, listeningStats, listeningPreferences) {
+        PersonalMixes(catalog, songRadio, musicBrainz, listeningStats, listeningPreferences)
+    }
+    val followedArtists = remember(savedCollections) { savedCollections.filter { it.kind == CatalogKind.ARTIST } }
+    val stationSeeds = remember(favorites, history, preferenceRevision) {
+        (favorites + history).filter { it.source == SOURCE_YOUTUBE && it.artist.isNotBlank() && !listeningPreferences.excludesTrack(it) }
+            .distinctBy { it.artist.lowercase() }.take(4)
+    }
     val weeks by remember(listeningStats) { listeningStats.observeWeeks() }.collectAsStateWithLifecycle(initialValue = emptyList())
     var statsWeekDay by rememberSaveable { mutableStateOf<Long?>(null) }
     val statsWeek = weeks.firstOrNull { it.start.toEpochDay() == statsWeekDay } ?: weeks.firstOrNull()
     val onRepeat by remember(listeningStats) { listeningStats.observeOnRepeat() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val folders by remember(playlists) { playlists.observeFolders() }.collectAsStateWithLifecycle(initialValue = emptyList())
     val playlistRows by remember(playlists) { playlists.observePlaylists() }.collectAsStateWithLifecycle(initialValue = emptyList())
     val playlistSummaries by remember(playlists) { playlists.observeSummaries() }.collectAsStateWithLifecycle(initialValue = emptyList())
     val playlistCounts = remember(playlistSummaries) { playlistSummaries.associate { it.playlistId to it.songCount } }
     val playlistArtwork = remember(playlistSummaries) { playlistSummaries.associate { it.playlistId to it.artworkUrl } }
     val memberships by remember(playlists) { playlists.observeMemberships() }.collectAsStateWithLifecycle(initialValue = emptyList())
     val playlistCards = remember(playlistRows, playlistCounts, playlistArtwork) {
-        playlistRows.map { PlaylistCard(it.id, it.name, playlistCounts[it.id] ?: 0, playlistArtwork[it.id], it.createdAtEpochMs) }
+        playlistRows.map {
+            val cover = covers.file(it.coverFile)?.toURI()?.toString() ?: playlistArtwork[it.id]
+            PlaylistCard(it.id, it.name, playlistCounts[it.id] ?: 0, cover, it.createdAtEpochMs, it.pinned, it.folder)
+        }
     }
     val savedUids = remember(favorites, memberships) { favorites.map { it.uid }.toSet() + memberships.map { it.uid } }
     val savingSongs = remember { mutableStateMapOf<String, Boolean>() }
@@ -242,7 +328,21 @@ private fun SpokifyApp(
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { offline.state.collect(downloads::update) }
     }
     val completedDownloads = downloads.completedItems
+    val completeUids = remember(completedDownloads) { completedDownloads.mapTo(hashSetOf()) { it.track.uid } }
+    val downloadedReleases = remember(savedReleaseTracks, completeUids) {
+        savedReleaseTracks.filterValues { tracks -> tracks.isNotEmpty() && tracks.all { it.uid in completeUids } }.keys
+    }
+    val downloadedPlaylists = remember(memberships, completeUids) {
+        memberships.groupBy { it.playlistId }.filterValues { songs -> songs.all { it.uid in completeUids } }.keys
+    }
+    fun showPlaylistOptions(action: String, id: String? = selectedPlaylist) {
+        playlistOptionsId = id
+        playlistOptions = action
+    }
     val online by remember(context) { Connectivity.observe(context) }.collectAsState(initial = Connectivity.isOnline(context))
+    val lookupAlbums: (suspend (List<Track>) -> Map<String, String>)? = if (online) ({ tracks ->
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { musicBrainz.albumsFor(tracks) }
+    }) else null
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     fun manageSongSave(track: Track) {
@@ -290,10 +390,35 @@ private fun SpokifyApp(
             }
         }
     } }
-    val songEnvironment = remember(playerSnapshot.current?.uid, downloads, offline, savedUids, savingUids, queueConnection) {
+    val openTrackDetails by rememberUpdatedState<(Track, String) -> Unit>({ track, target ->
+        detailTrack = track
+        detailAttempt = 0
+        expanded = false
+        when (target) {
+            "station" -> { artistStation = false; sectionParent = section; section = target }
+            "artist" -> showCatalog(CatalogDestination(CatalogKind.ARTIST, track = track))
+            "album" -> showCatalog(CatalogDestination(CatalogKind.RELEASE, track = track))
+            else -> {
+                if (section != target) sectionParent = section
+                section = target
+            }
+        }
+    })
+    val canOpenQueue = playerSnapshot.current != null
+    val songEnvironment = remember(playerSnapshot.current?.uid, downloads, offline, savedUids, savingUids, queueConnection,
+        canOpenQueue, preferenceRevision) {
         SongEnvironment(playerSnapshot.current?.uid, downloads, offline::remove, offline::retry,
             savedUids, savingUids, { saveAction(it) }, { manageSaveAction(it) },
-            { queueConnection.enqueue(it, true) }, { queueConnection.enqueue(it, false) })
+            { queueConnection.enqueue(it, true) }, { queueConnection.enqueue(it, false) },
+            onOpenQueue = if (canOpenQueue) ({
+                queueOpenRequest = ++queueOpenSequence
+                expanded = true
+            }) else null,
+            onTrackDetails = { track, target -> openTrackDetails(track, target) },
+            onTrackSpeed = { showSpeed = true },
+            tasteExcluded = { listeningPreferences.isTasteExcluded(it.uid) },
+            onToggleTaste = { listeningPreferences.setTasteExcluded(it.uid, !listeningPreferences.isTasteExcluded(it.uid)) },
+        )
     }
 
     fun selectSong(tracks: List<Track>, track: Track) {
@@ -416,11 +541,12 @@ private fun SpokifyApp(
 
     CompositionLocalProvider(LocalSongEnvironment provides songEnvironment) {
     SpokifyTheme {
-        MotionPreference {
+        MotionPreference(reduceMotion) {
         com.mitansh.sidea.ui.ProfileNavigation(drawerState,
             onRecents = { sectionParent = null; section = "recents" }, onCapsule = { statsWeekDay = null; sectionParent = null; section = "capsule" },
             onSettings = { sectionParent = null; section = "settings" }, updates = updates,
-            onUpdates = { sectionParent = null; section = "updates" }) {
+            onUpdates = { sectionParent = null; section = "updates" },
+            onActivityUpdates = { sectionParent = null; section = "listener-updates" }) {
         Box(Modifier.fillMaxSize()) {
             val density = LocalDensity.current
             val keyboardVisible = WindowInsets.ime.getBottom(density) > 0
@@ -472,6 +598,7 @@ private fun SpokifyApp(
                 },
                 onClose = { expanded = false },
                 trackId = currentTrack.id,
+                source = currentTrack.source,
                 onAddToPlaylist = { manageSongSave(currentTrack) },
                 error = playerSnapshot.error,
                 onRetry = { controller?.let { it.prepare(); it.play() } },
@@ -511,7 +638,7 @@ private fun SpokifyApp(
                 searchFocusRequested = it == SpokifyTab.SEARCH && tab == it && section == null
                 sectionParent = null; tab = it
                 section = if (it == SpokifyTab.HOME && !online) "offline" else null
-            }, onCreate = { showCreate = true })
+            }, showCreate = !hideCreate, onCreate = { showCreate = true })
             if (!online) Box(Modifier.fillMaxWidth().background(Color.Black).heightIn(min = 28.dp), contentAlignment = Alignment.Center) {
                 Text("You're offline", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(6.dp))
             }
@@ -525,7 +652,157 @@ private fun SpokifyApp(
                     "settings" -> com.mitansh.sidea.ui.SettingsScreen(
                         playerVisible = expanded && playerSnapshot.current != null,
                         onBack = ::backSection, onPlayback = { settingsChild("radio") }, onDownloads = { settingsChild("downloads") },
-                        onOffline = { settingsChild("offline") }, onImport = { settingsChild("import") }, onUpdates = { settingsChild("updates") }, historyCount = search.recent.size, onClearHistory = searches::clearHistory)
+                        onOffline = { settingsChild("offline") }, onImport = { settingsChild("import") }, onUpdates = { settingsChild("updates") },
+                        historyCount = search.recent.size, onClearHistory = searches::clearHistory,
+                        onPreferences = { settingsChild("preferences") }, onDisplay = { settingsChild("display") },
+                        onCar = { settingsChild("car") }, onLocalAudio = { settingsChild("local-audio") })
+                    "local-audio" -> DeviceAudioScreen(deviceAudio, favorites, ::backSection,
+                        { tracks, track -> playList(controller, tracks, track, "Local audio") }, ::saveSong)
+                    "car" -> PreferencePage(stringResource(R.string.settings_car), ::backSection) {
+                        ListeningSwitch("Keep screen awake in car", "Keep Spokify visible while Android is in car mode.",
+                            remember(preferenceRevision) { listeningPreferences.keepAwakeInCar }) {
+                            listeningPreferences.keepAwakeInCar = it
+                        }
+                    }
+                    "display" -> PreferencePage(stringResource(R.string.settings_display), ::backSection) {
+                        var showLanguages by remember { mutableStateOf(false) }
+                        if (activity != null) {
+                            val languages = listOf("" to stringResource(R.string.settings_device_language), "en" to "English", "hi" to "हिन्दी")
+                            val selected = AppLanguage.selected(activity)
+                            val label = stringResource(R.string.settings_language)
+                            com.mitansh.sidea.ui.SettingsRow(label, languages.firstOrNull { it.first == selected }?.second.orEmpty(),
+                                R.drawable.ic_settings) { showLanguages = true }
+                            if (showLanguages) PlaylistChoiceDialog(label, languages, { showLanguages = false }, "") { tag ->
+                                if (tag != null) AppLanguage.change(activity, tag)
+                            }
+                        }
+                        ListeningSwitch(stringResource(R.string.settings_create), stringResource(R.string.settings_create_detail), !hideCreate) {
+                            listeningPreferences.hideCreate = !it
+                        }
+                        ListeningSwitch(stringResource(R.string.settings_motion), stringResource(R.string.settings_motion_detail), reduceMotion) {
+                            listeningPreferences.reduceAnimations = it
+                        }
+                    }
+                    "preferences" -> PreferencePage(stringResource(R.string.settings_privacy), ::backSection) {
+                        val privateSession by produceState(listeningPreferences.isPrivate, preferenceRevision) {
+                            while (true) {
+                                value = listeningPreferences.isPrivate
+                                kotlinx.coroutines.delay(1_000)
+                            }
+                        }
+                        ListeningSwitch("Private session", "Keep this listening out of history and stats for up to six hours.", privateSession,
+                            listeningPreferences::setPrivate)
+                        ListeningSwitch("Exclude kids & family music", "Keep recognized kids' music out of recommendations.",
+                            remember(preferenceRevision) { listeningPreferences.excludeFamilyMusic }) {
+                            listeningPreferences.excludeFamilyMusic = it
+                        }
+                        Text("Recommendation languages", color = Color.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                        val selected = remember(preferenceRevision) { listeningPreferences.recommendationLanguages }
+                        recommendationLanguages.forEach { (code, label) ->
+                            ListeningSwitch(label, "Use for personalized music discovery.", code in selected) { enabled ->
+                                listeningPreferences.recommendationLanguages = if (enabled) selected + code else selected - code
+                            }
+                        }
+                    }
+                    "catalog" -> {
+                        val item = catalogTrail.lastOrNull()
+                        if (item == null) PreferencePage("Music", ::backSection) {}
+                        else key(item) {
+                            if (item.kind.spoken) SpokenAudioScreen(spokenAudio, item.kind, item.card, online,
+                                savedCollections, catalogLibrary::toggle, favorites, { showCatalog(CatalogDestination(it.kind, it)) },
+                                ::backSection, { tracks, index, title -> playList(controller, tracks, index, title) }, ::saveSong)
+                            else CatalogScreen(item.card, item.track, item.kind, online, favorites, catalog, musicBrainz,
+                                savedCollections, catalogLibrary::toggle, { showCatalog(CatalogDestination(it.kind, it)) },
+                                ::backSection, { tracks, index, title -> playList(controller, tracks, index, title) },
+                                ::saveSong, { offline.enqueue(it) },
+                                cachedReleases = if (online) savedReleaseTracks else savedReleaseTracks.mapValues { (_, tracks) ->
+                                    tracks.filter { it.uid in completeUids }
+                                },
+                                onCacheRelease = catalogLibrary::cacheRelease,
+                                onDownloadRelease = { card, tracks ->
+                                    if (savedCollections.none { it.url == card.url }) catalogLibrary.toggle(card)
+                                    catalogLibrary.cacheRelease(card, tracks)
+                                    offline.enqueueAll(tracks)
+                                })
+                        }
+                    }
+                    "credits", "connections" -> {
+                        val track = detailTrack
+                        if (track != null) RecordingDetailsScreen(track, destination.section == "connections", online, musicBrainz, ::backSection)
+                        else PreferencePage("Song details", ::backSection) {}
+                    }
+                    "station" -> detailTrack?.let { seed ->
+                        val loaded by produceState<Result<List<Track>>?>(null, seed, artistStation, online, detailAttempt) {
+                            value = null
+                            if (online) try {
+                                val tracks = if (artistStation || seed.source != SOURCE_YOUTUBE) catalog.search(seed.artist)
+                                else songRadio.fetch(seed).tracks
+                                value = Result.success((listOf(seed) + tracks).distinctBy { it.uid })
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (error: Exception) {
+                                value = Result.failure(error)
+                            }
+                        }
+                        val title = (if (artistStation) seed.artist else seed.title) + " radio"
+                        val tracks = loaded?.getOrNull()
+                        if (tracks != null) CollectionScreen(title, ::backSection, tracks, favorites,
+                            onPlay = { playList(controller, tracks, it, title) }, onFavorite = ::saveSong,
+                            onDownload = { offline.enqueue(it) }, onPlayAll = { playList(controller, tracks, 0, title) })
+                        else PreferencePage(title, ::backSection) {
+                            when {
+                                !online -> Text("Connect to load this station.", Modifier.padding(16.dp))
+                                loaded == null -> CircularProgressIndicator(Modifier.padding(16.dp).size(28.dp))
+                                else -> TextButton(onClick = { detailAttempt++ }) { Text("Try again") }
+                            }
+                        }
+                    }
+                    "mix", "listener-updates" -> {
+                        val updatesFeed = destination.section == "listener-updates"
+                        val mix = if (updatesFeed) PersonalMix.RELEASES else selectedMix
+                        val now by produceState(java.time.LocalDateTime.now()) {
+                            while (true) {
+                                value = java.time.LocalDateTime.now()
+                                kotlinx.coroutines.delay(20_000)
+                            }
+                        }
+                        val window = mix.window(now)
+                        val result by produceState<Result<List<Track>>?>(null, mix, window, followedArtists, online, preferenceRevision, detailAttempt) {
+                            value = null
+                            if (online) try {
+                                value = Result.success(personalMixes.load(mix, now, favorites, followedArtists))
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (failure: Exception) {
+                                value = Result.failure(failure)
+                            }
+                        }
+                        val title = if (updatesFeed) "Your Updates" else mix.titleAt(now)
+                        val tracks = result?.getOrNull()
+                        if (updatesFeed) com.mitansh.sidea.ui.ListenerUpdatesScreen(
+                            playlists = playlistCards.sortedByDescending { it.createdAtEpochMs }.take(8),
+                            releases = result, online = online, onBack = ::backSection,
+                            onOpenPlaylist = { card -> selectedPlaylist = card.id; sectionParent = "listener-updates"; section = "playlist" },
+                            onPlay = { songs, track -> playList(controller, songs, track, "New for You") },
+                            onRefresh = { detailAttempt++ },
+                        )
+                        else if (!tracks.isNullOrEmpty()) CollectionScreen(title, ::backSection, tracks, favorites,
+                            onPlay = { playList(controller, tracks, it, title) }, onFavorite = ::saveSong,
+                            onDownload = { offline.enqueue(it) }, onPlayAll = { playList(controller, tracks, 0, title) },
+                            description = "Refreshes " + window.second.format(java.time.format.DateTimeFormatter.ofPattern("EEE, HH:mm")))
+                        else PreferencePage(title, ::backSection) {
+                            when {
+                                !online -> Text("Connect to load this mix.", Modifier.padding(16.dp))
+                                result == null -> CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp))
+                                result?.isFailure == true -> TextButton(onClick = { detailAttempt++ }) { Text("Couldn't load. Try again") }
+                                else -> {
+                                    Text(if (mix == PersonalMix.RELEASES) "No recent releases found. Follow artists to get their new music."
+                                        else "No recommendations found.", Modifier.padding(16.dp))
+                                    TextButton(onClick = { detailAttempt++ }) { Text("Refresh") }
+                                }
+                            }
+                        }
+                    }
                     "updates" -> com.mitansh.sidea.ui.AppUpdatesScreen(updates, ::backSection)
                     "capsule", "stats-week", "top-songs", "top-artists" -> com.mitansh.sidea.ui.WeeklyStatsScreen(
                         week = if (destination.section == "capsule") weeks.firstOrNull() else statsWeek,
@@ -560,22 +837,58 @@ private fun SpokifyApp(
                         onDownload = { offline.enqueue(it) }, onDownloadAll = { offline.enqueueAll(onRepeat) },
                         onAddToPlaylist = ::manageSongSave,
                     )
-                    "playlist" -> PlaylistScreen(
-                        name = playlistRows.firstOrNull { it.id == destination.playlistId }?.name ?: "Playlist",
-                        entries = playlistEntries,
-                        favorites = favorites,
-                        onBack = ::backSection,
-                        onPlay = { selectSong(playlistEntries.map { it.track }, it) },
-                        onFavorite = ::saveSong,
-                        onDownload = { offline.enqueue(it) },
-                        onRemove = { entry -> scope.launch { playlists.removeEntry(entry.entryId) } },
-                        onMove = { entry, up -> scope.launch { playlists.moveEntry(entry.playlistId, entry.entryId, if (up) entry.position - 1 else entry.position + 1) } },
-                        onDownloadAll = { tracks -> offline.enqueueAll(tracks) },
-                        onPlayAll = { if (playlistEntries.isNotEmpty()) playList(controller, playlistEntries.map { it.track }, 0, playlistRows.firstOrNull { it.id == selectedPlaylist }?.name ?: "Playlist") },
-                        onShuffle = { if (playlistEntries.isNotEmpty()) playList(controller, playlistEntries.map { it.track }, playlistEntries.indices.random(), playlistRows.firstOrNull { it.id == selectedPlaylist }?.name ?: "Playlist", shuffle = true) },
-                        onRename = { renameName = playlistRows.firstOrNull { it.id == selectedPlaylist }?.name.orEmpty(); dialog = "rename" },
-                        onDelete = { dialog = "delete" },
-                    )
+                    "playlist" -> {
+                        val playlist = playlistRows.firstOrNull { it.id == destination.playlistId }
+                        if (playlist != null) key(playlist.id) {
+                            PlaylistScreen(
+                                name = playlist.name,
+                                entries = playlistEntries,
+                                favorites = favorites,
+                                description = playlist.description,
+                                artworkUrl = playlistCards.firstOrNull { it.id == playlist.id }?.artworkUrl,
+                                isPinned = playlist.pinned,
+                                onBack = ::backSection,
+                                onPlay = { tracks, index -> playList(controller, tracks, index, playlist.name, playlistId = playlist.id) },
+                                onFavorite = ::saveSong,
+                                onDownload = { offline.enqueue(it) },
+                                onRemove = { entry -> scope.launch { playlists.removeEntry(entry.entryId) } },
+                                onRemoveSelected = { ids -> scope.launch { playlists.removeEntries(playlist.id, ids) } },
+                                onMove = { entry, up ->
+                                    val index = playlistEntries.indexOfFirst { it.entryId == entry.entryId }
+                                    scope.launch { playlists.moveEntry(playlist.id, entry.entryId, index + if (up) -1 else 1) }
+                                },
+                                onDownloadAll = { tracks -> offline.enqueueAll(tracks) },
+                                onPlayAll = { tracks, shuffle ->
+                                    if (tracks.isNotEmpty()) playList(controller, tracks, if (shuffle) tracks.indices.random() else 0, playlist.name, shuffle, playlistId = playlist.id)
+                                },
+                                onEditDetails = { showPlaylistOptions("details", playlist.id) },
+                                onAddSongs = { sectionParent = "playlist"; section = "playlist-add" },
+                                onCopy = { showPlaylistOptions("copy", playlist.id) },
+                                onShare = { sharePlaylist(context, playlist.name, playlistEntries.map { it.track }) },
+                                onQr = { showPlaylistOptions("qr", playlist.id) },
+                                onMoveToFolder = { showPlaylistOptions("move", playlist.id) },
+                                onPin = { scope.launch { playlists.setPinned(playlist.id, !playlist.pinned) } },
+                                tasteExcluded = remember(preferenceRevision, playlist.id) { listeningPreferences.isTasteExcluded("playlist:"+playlist.id) },
+                                onToggleTaste = {
+                                    val id = "playlist:"+playlist.id
+                                    listeningPreferences.setTasteExcluded(id, !listeningPreferences.isTasteExcluded(id))
+                                },
+                                onDelete = { dialog = "delete" },
+                            )
+                        }
+                    }
+                    "playlist-add" -> selectedPlaylist?.let { id ->
+                        val name = playlistRows.firstOrNull { it.id == id }?.name.orEmpty()
+                        val localSongs by produceState(emptyList<Track>(), id) { value = deviceAudio.songs() }
+                        val suggestions = remember(favorites, history, completedDownloads, localSongs) {
+                            (localSongs + favorites + history + completedDownloads.map { it.track }).distinctBy { it.uid }.take(60)
+                        }
+                        PlaylistAddScreen(name, suggestions, { query ->
+                            val local = localSongs.filter { it.title.contains(query, true) || it.artist.contains(query, true) }
+                            if (local.isEmpty()) catalog.search(query)
+                            else local + com.mitansh.sidea.data.youtube.catalogOr(emptyList()) { catalog.search(query) }
+                        }, { playlists.append(id, it) }, ::backSection, online)
+                    }
 
                     "favorites" -> CollectionScreen(
                         title = "Liked Songs",
@@ -588,6 +901,19 @@ private fun SpokifyApp(
                         onPlayAll = { if (favorites.isNotEmpty()) playList(controller, favorites, 0, "Liked Songs") },
                         onShuffle = { if (favorites.isNotEmpty()) playList(controller, favorites, favorites.indices.random(), "Liked Songs", shuffle = true) },
                         onDownloadAll = { offline.enqueueAll(favorites) },
+                        albumLookup = lookupAlbums,
+                        genreLookup = if (online) ({ artist ->
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { musicBrainz.artistGenres(artist) }
+                        }) else null,
+                        onPlayOrdered = { tracks, track -> selectSong(tracks, track) },
+                        onPlayCollection = { tracks, shuffle ->
+                            if (tracks.isNotEmpty()) playList(controller, tracks, if (shuffle) tracks.indices.random() else 0, "Liked Songs", shuffle)
+                        },
+                        onCreateFiltered = { tag, tracks -> scope.launch {
+                            selectedPlaylist = playlists.create(tag + " songs", tracks)
+                            sectionParent = "favorites"
+                            section = "playlist"
+                        } },
                     )
 
                     "recents" -> {
@@ -621,6 +947,12 @@ private fun SpokifyApp(
                         onKeep = { offline.promoteToManual(it) },
                         onNeverAutomatic = { id, never -> offline.setNeverAutomatic(id, never) },
                         onBack = ::backSection,
+                        controls = {
+                            ListeningSwitch("Offline mode", "Play music already saved on this device.", offlineOnly) {
+                                listeningPreferences.offlineOnly = it
+                            }
+                            StorageBreakdown(context, offlineState)
+                        },
                     )
                     }
 
@@ -637,6 +969,30 @@ private fun SpokifyApp(
                             hiddenCount = radioPreferences.hiddenTracks().size
                         },
                         onBack = ::backSection,
+                        controls = {
+                            val fade = remember(preferenceRevision) { listeningPreferences.crossfadeSeconds }
+                            var fadeDraft by remember(fade) { mutableFloatStateOf(fade.toFloat()) }
+                            Column(Modifier.padding(horizontal = 16.dp)) {
+                                Text(if (fadeDraft < 0.5f) "Crossfade · Off" else "Crossfade · " + fadeDraft.toInt() + " s")
+                                Slider(fadeDraft, { fadeDraft = it }, valueRange = 0f..12f, steps = 11,
+                                    onValueChangeFinished = { listeningPreferences.crossfadeSeconds = fadeDraft.toInt() },
+                                    modifier = Modifier.semantics { contentDescription = "Crossfade seconds" })
+                            }
+                            ListeningSwitch("Automix", "Beat-match supported WAV tracks in your playlists.",
+                                remember(preferenceRevision) { listeningPreferences.automix }) { listeningPreferences.automix = it }
+                            ListeningSwitch("Gapless playback", "Play consecutive tracks without an added pause.",
+                                remember(preferenceRevision) { listeningPreferences.gapless }) { listeningPreferences.gapless = it }
+                            ListeningSwitch("Mono audio", "Combine left and right channels for stereo tracks.",
+                                remember(preferenceRevision) { listeningPreferences.monoAudio }) { listeningPreferences.monoAudio = it }
+                            ListeningSwitch("Fewer repeats", "When shuffling, play recently heard tracks later in the queue.",
+                                remember(preferenceRevision) { listeningPreferences.fewerRepeats }) { listeningPreferences.fewerRepeats = it }
+                            ListeningSwitch("Smart Shuffle", "Add recommendations between shuffled tracks.",
+                                remember(preferenceRevision) { listeningPreferences.smartShuffle }) { listeningPreferences.smartShuffle = it }
+                            ListeningSwitch("Device broadcast status", "Let compatible apps receive song and playback changes.",
+                                remember(preferenceRevision) { listeningPreferences.broadcastPlayback }) {
+                                listeningPreferences.broadcastPlayback = it
+                            }
+                        },
                     )
                     "import" -> ImportScreen(
                         loading = importDraft.loading,
@@ -683,11 +1039,11 @@ private fun SpokifyApp(
                             isCurrentChart = current,
                             isShuffleEnabled = playerSnapshot.shuffleEnabled,
                             onToggleShuffle = { controller?.shuffleModeEnabled = it },
-                            onPlayAll = { shuffle ->
-                                if (current) togglePlayback(controller)
-                                else if (tracks.isNotEmpty()) playList(controller, tracks, if (shuffle) tracks.indices.random() else 0, chartTitle, shuffle, chartKey)
+                            onPlayAll = { ordered, shuffle ->
+                                if (current && ordered == tracks) togglePlayback(controller)
+                                else if (ordered.isNotEmpty()) playList(controller, ordered, if (shuffle) ordered.indices.random() else 0, chartTitle, shuffle, chartKey)
                             },
-                            onPlay = { index, shuffle -> playList(controller, tracks, index, chartTitle, shuffle, chartKey) },
+                            onPlay = { ordered, index, shuffle -> playList(controller, ordered, index, chartTitle, shuffle, chartKey) },
                             duplicating = duplicatingChart,
                             onDuplicate = {
                                 if (!duplicatingChart && tracks.isNotEmpty()) {
@@ -712,6 +1068,7 @@ private fun SpokifyApp(
                             onFavorite = ::saveSong,
                             onDownload = { offline.enqueue(it) },
                             onAddToPlaylist = ::manageSongSave,
+                            albumLookup = lookupAlbums,
                         )
                     }
 
@@ -736,9 +1093,18 @@ private fun SpokifyApp(
                             onOpenPlaylist = { card -> selectedPlaylist = card.id; section = "playlist" },
                             activeGroupName = currentQueueTitle,
                             isPlaying = playerSnapshot.isPlaying,
+                            stationSeeds = stationSeeds,
+                            onOpenPodcasts = { showCatalog(CatalogDestination(CatalogKind.PODCAST)) },
+                            onOpenAudiobooks = { showCatalog(CatalogDestination(CatalogKind.AUDIOBOOK)) },
+                            onOpenMix = { mix -> selectedMix = mix; detailAttempt = 0; section = "mix" },
+                            onOpenStation = { track, artist ->
+                                detailTrack = track; artistStation = artist; detailAttempt = 0; section = "station"
+                            },
                         )
 
-                        SpokifyTab.SEARCH -> SearchScreen(
+                        SpokifyTab.SEARCH -> if (offlineOnly) PreferencePage("Search", { tab = SpokifyTab.HOME; section = "offline" }) {
+                            Text("Turn off Offline mode to search the catalog.", Modifier.padding(16.dp))
+                        } else SearchScreen(
                             playerVisible = expanded && playerSnapshot.current != null,
                             suggestions = search.suggestions,
                             focusRequested = searchFocusRequested,
@@ -748,6 +1114,8 @@ private fun SpokifyApp(
                             loading = search.loading,
                             error = search.error,
                             results = search.results,
+                            collections = search.collections,
+                            onOpenCollection = { showCatalog(CatalogDestination(it.kind, it)) },
                             favorites = favorites,
                             onSearch = searches::search,
                             recent = search.recent, onRemoveRecent = searches::removeRecent, onClearHistory = searches::clearHistory,
@@ -762,6 +1130,18 @@ private fun SpokifyApp(
                         SpokifyTab.LIBRARY -> LibraryScreen(
                             playlists = playlistCards,
                             playerVisible = playerSnapshot.current != null && expanded,
+                            folders = folders.map { it.name },
+                            collections = savedCollections,
+                            onOpenLocalAudio = { section = "local-audio" },
+                            onOpenCollection = { showCatalog(CatalogDestination(it.kind, it)) },
+                            onCreateFolder = { showPlaylistOptions("folder") },
+                            onDeleteFolder = { name -> scope.launch { playlists.deleteFolder(name) } },
+                            onPinPlaylist = { card -> scope.launch { playlists.setPinned(card.id, !card.pinned) } },
+                            onMoveToFolder = { card -> showPlaylistOptions("move", card.id) },
+                            downloadedPlaylists = downloadedPlaylists,
+                            downloadedReleases = downloadedReleases,
+                            likedDownloaded = favorites.isNotEmpty() && favorites.all { it.uid in completeUids },
+                            onRepeatDownloaded = onRepeat.isNotEmpty() && onRepeat.all { it.uid in completeUids },
                             favoriteCount = favorites.size,
                             historyCount = history.size,
                             downloadCount = completedDownloads.size,
@@ -797,6 +1177,63 @@ private fun SpokifyApp(
         }
     }
 
+    if (showSpeed) SpokifyTheme {
+        val speed = controller?.playbackParameters?.speed ?: 1f
+        AlertDialog(onDismissRequest = { showSpeed = false }, title = { Text("Playback speed") }, text = {
+            Column {
+                listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f).forEach { rate ->
+                    Row(Modifier.fillMaxWidth().clickable {
+                        controller?.setPlaybackSpeed(rate)
+                        showSpeed = false
+                    }, verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = speed == rate, onClick = null, modifier = Modifier.padding(12.dp))
+                        Text(rate.toString() + "×")
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = { showSpeed = false }) { Text("Done") } })
+    }
+    val optionsPlaylist = playlistRows.firstOrNull { it.id == playlistOptionsId }
+    val dismissPlaylistOptions = { playlistOptions = null }
+    if (playlistOptions != null) SpokifyTheme { when (playlistOptions) {
+        "details" -> optionsPlaylist?.let { playlist ->
+            PlaylistDetailsDialog(playlist, covers, dismissPlaylistOptions) { name, description, photo ->
+                if (playlists.updateDetails(playlist.id, name, description, photo)) {
+                    if (playlist.coverFile != photo) covers.remove(playlist.coverFile)
+                } else error("Playlist is unavailable.")
+            }
+        }
+        "qr" -> optionsPlaylist?.let { PlaylistQrDialog(it.name, playlistEntries.map { entry -> entry.track }, dismissPlaylistOptions) }
+        "move" -> optionsPlaylist?.let { playlist ->
+            val choices = listOf(null to "Your Library") + folders.map { it.name to it.name }
+            PlaylistChoiceDialog("Move to folder", choices, dismissPlaylistOptions, emptyLabel = "No folders") { folder ->
+                scope.launch { playlists.moveToFolder(playlist.id, folder) }
+            }
+        }
+        "copy" -> optionsPlaylist?.let { playlist ->
+            val tracks = playlistEntries.map { it.track }
+            PlaylistChoiceDialog("Add to another playlist", playlistCards.filterNot { it.id == playlist.id }.map { it.id to it.name },
+                dismissPlaylistOptions, emptyLabel = "Create another playlist first.") { id ->
+                if (id != null) scope.launch {
+                    playlists.appendAll(id, tracks)
+                    snackbar.showSnackbar("Songs added")
+                }
+            }
+        }
+        "folder" -> {
+            var name by rememberSaveable { mutableStateOf("") }
+            AlertDialog(onDismissRequest = dismissPlaylistOptions, title = { Text("Create folder") },
+                text = { OutlinedTextField(name, { name = it }, label = { Text("Folder name") }, singleLine = true) },
+                confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = {
+                    scope.launch { playlists.createFolder(name) }
+                    dismissPlaylistOptions()
+                }) { Text("Create") } },
+                dismissButton = { TextButton(onClick = dismissPlaylistOptions) { Text("Cancel") } })
+        }
+    }
+
+    }
+
     if (dialog != null) {
         val dialogState = remember(dialog, selectedPlaylist) {
             com.mitansh.sidea.ui.PlaylistDialogState(dialog!!, selectedPlaylist)
@@ -808,7 +1245,12 @@ private fun SpokifyApp(
                 onDraftChange = { if (dialogState.action == "rename") renameName = it else playlistName = it },
                 onCommit = { operation -> operation.commitTo(playlists) },
                 onSuccess = {
-                    if (dialogState.action == "delete") { selectedPlaylist = null; section = null }
+                    if (dialogState.action == "delete") {
+                        val cover = playlistRows.firstOrNull { it.id == selectedPlaylist }?.coverFile
+                        scope.launch { covers.remove(cover) }
+                        selectedPlaylist = null
+                        section = null
+                    }
                     dialog = null
                 },
                 onDismiss = { dialog = null },
@@ -864,12 +1306,13 @@ private fun greeting(): String {
 
 private fun playList(controller: MediaController?, tracks: List<Track>, track: Track, queueTitle: String) = playList(controller, tracks, tracks.indexOf(track).coerceAtLeast(0), queueTitle)
 
-private fun playList(controller: MediaController?, tracks: List<Track>, startIndex: Int, queueTitle: String, shuffle: Boolean = false, chartKey: String? = null) {
+private fun playList(controller: MediaController?, tracks: List<Track>, startIndex: Int, queueTitle: String, shuffle: Boolean = false, chartKey: String? = null, playlistId: String? = null) {
     val extras = Bundle().apply {
         putString("queue_title", queueTitle)
         chartKey?.let { putString("chart_key", it) }
+        playlistId?.let { putString("playlist_id", it) }
     }
-    val items = tracks.map { track -> MediaItem.Builder().setMediaId(track.id).setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).setArtworkUri(track.artworkUrl?.let(android.net.Uri::parse)).setDurationMs(track.durationMs).setExtras(Bundle(extras).apply { putString("track_source", track.source) }).build()).build() }
+    val items = tracks.map { track -> MediaItem.Builder().setMediaId(track.id).setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).setAlbumTitle(track.album).setArtworkUri(track.artworkUrl?.let(android.net.Uri::parse)).setDurationMs(track.durationMs).setExtras(Bundle(extras).apply { putString("track_source", track.source) }).build()).build() }
     if (items.isEmpty()) return
     controller?.setMediaItems(items, startIndex.coerceIn(items.indices), 0L)
     controller?.prepare(); controller?.play()
@@ -878,11 +1321,11 @@ private fun playList(controller: MediaController?, tracks: List<Track>, startInd
 }
 
 private fun MediaItem.asTrack() = Track(mediaId, mediaMetadata.title?.toString().orEmpty(), mediaMetadata.artist?.toString().orEmpty(),
-    mediaMetadata.durationMs ?: 0L, mediaMetadata.artworkUri?.toString(), mediaMetadata.extras?.getString("track_source") ?: SOURCE_YOUTUBE)
+    mediaMetadata.durationMs ?: 0L, mediaMetadata.artworkUri?.toString(), mediaMetadata.extras?.getString("track_source") ?: SOURCE_YOUTUBE, mediaMetadata.albumTitle?.toString())
 
 private fun togglePlayback(player: MediaController?) {
     player ?: return
-    if (player.playerError != null) { player.prepare(); player.play() }
+    if (player.playerError != null || player.playbackState == Player.STATE_IDLE) { player.prepare(); player.play() }
     else if (player.playWhenReady) player.pause() else player.play()
 }
 

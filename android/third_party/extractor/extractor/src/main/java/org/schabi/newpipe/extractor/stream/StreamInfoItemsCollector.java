@@ -47,6 +47,8 @@ public class StreamInfoItemsCollector
         final StreamInfoItem resultItem = new StreamInfoItem(
                 getServiceId(), extractor.getUrl(), extractor.getName(), extractor.getStreamType());
 
+        resultItem.setAlbumTitle(extractor.getAlbumTitle());
+
         // optional information
         try {
             resultItem.setDuration(extractor.getDuration());

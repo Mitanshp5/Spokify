@@ -23,13 +23,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mitansh.sidea.R
+import com.mitansh.sidea.data.youtube.CatalogCard
+import com.mitansh.sidea.data.youtube.CatalogKind
 
-data class PlaylistCard(val id: String, val name: String, val songCount: Int, val artworkUrl: String?, val createdAtEpochMs: Long = 0)
+data class PlaylistCard(val id: String, val name: String, val songCount: Int, val artworkUrl: String?, val createdAtEpochMs: Long = 0, val pinned: Boolean = false, val folder: String? = null)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,6 +45,18 @@ fun LibraryScreen(
     onRepeatCount: Int = 0, onOpenOnRepeat: () -> Unit = {},
     playerVisible: Boolean = false,
     activeGroupName: String? = null,
+    folders: List<String> = emptyList(),
+    onCreateFolder: () -> Unit = {},
+    onDeleteFolder: (String) -> Unit = {},
+    onPinPlaylist: (PlaylistCard) -> Unit = {},
+    onMoveToFolder: (PlaylistCard) -> Unit = {},
+    downloadedPlaylists: Set<String> = emptySet(),
+    downloadedReleases: Set<String> = emptySet(),
+    likedDownloaded: Boolean = false,
+    onRepeatDownloaded: Boolean = false,
+    collections: List<CatalogCard> = emptyList(),
+    onOpenCollection: (CatalogCard) -> Unit = {},
+    onOpenLocalAudio: () -> Unit = {},
 ) {
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -49,6 +64,13 @@ fun LibraryScreen(
     var sortOption by rememberSaveable { mutableStateOf(LibrarySortOption.RECENTS) }
     var showSortSheet by rememberSaveable { mutableStateOf(false) }
     var playlistOnly by rememberSaveable { mutableStateOf(false) }
+    var collectionKind by rememberSaveable { mutableStateOf<CatalogKind?>(null) }
+    var downloadsOnly by rememberSaveable { mutableStateOf(false) }
+    var folder by rememberSaveable { mutableStateOf<String?>(null) }
+    var playlistMenu by remember { mutableStateOf<PlaylistCard?>(null) }
+    var deleteFolder by remember { mutableStateOf<String?>(null) }
+    val activeFolder = folder?.takeIf { it in folders }
+    BackHandler(activeFolder != null && !playerVisible && !searching) { folder = null }
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -66,14 +88,23 @@ fun LibraryScreen(
             keyboard?.show()
         }
     }
-    val presentation = remember(playlists, query, sortOption, playlistOnly) {
-        LibrarySearchPresentation.from(playlists, query, sortOption, playlistOnly)
+    val presentation = remember(playlists, query, sortOption, playlistOnly, activeFolder, downloadsOnly, downloadedPlaylists) {
+        val candidates = playlists.filter {
+            (!downloadsOnly || it.id in downloadedPlaylists) &&
+                (query.isNotBlank() || (downloadsOnly || it.pinned) && activeFolder == null || it.folder == activeFolder)
+        }
+        LibrarySearchPresentation.from(candidates, query, sortOption, playlistOnly)
     }
     val visible = presentation.playlists
+    val showCatalog = !playlistOnly && activeFolder == null
+    val visibleCollections = if (showCatalog) collections.filter {
+        (!downloadsOnly || it.url in downloadedReleases) && (collectionKind == null || it.kind == collectionKind) &&
+            (it.title.contains(query.trim(), true) || it.artist.contains(query.trim(), true))
+    } else emptyList()
     Column(modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             ProfileButton(onOpenProfile)
-            Text("Your Library", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 12.dp))
+            Text(stringResource(R.string.nav_library), color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 12.dp))
             IconButton(onClick = { if (searching) closeSearch() else searching = true }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
                 Icon(painterResource(if (searching) R.drawable.ic_close else R.drawable.ic_search), if (searching) "Close library search" else "Search your library", tint = Color.White)
             }
@@ -89,8 +120,17 @@ fun LibraryScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(focusRequester),
         )
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HomePill("Playlists", playlistOnly) { playlistOnly = !playlistOnly }
-            HomePill("Downloaded", false, onOpenOfflineReady)
+            HomePill("Playlists", playlistOnly) { collectionKind = null; playlistOnly = !playlistOnly }
+            HomePill("Downloaded", downloadsOnly) { collectionKind = null; downloadsOnly = !downloadsOnly }
+            if (!downloadsOnly) HomePill("New folder", false, onCreateFolder)
+            listOf(CatalogKind.RELEASE to "Albums", CatalogKind.ARTIST to "Artists",
+                CatalogKind.PODCAST to "Podcasts", CatalogKind.AUDIOBOOK to "Audiobooks").forEach { (kind, label) ->
+                HomePill(label, collectionKind == kind) {
+                    playlistOnly = false; downloadsOnly = false; folder = null
+                    collectionKind = kind.takeUnless { it == collectionKind }
+                }
+            }
+            HomePill("Local audio", false, onOpenLocalAudio)
             HomePill("Import", false, onOpenImport)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -119,14 +159,39 @@ fun LibraryScreen(
             MotionIconButton(onClick = { grid = !grid }) { Icon(painterResource(if (grid) R.drawable.ic_library else R.drawable.ic_grid), if (grid) "Show list" else "Show grid", tint = Color.White) }
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp + LocalBottomContentPadding.current)) {
-            if (presentation.emptyKind == LibrarySearchEmptyKind.NO_RESULTS) item {
+            if (collectionKind != null) {
+                if (visibleCollections.isEmpty()) item {
+                    Text(when (collectionKind) {
+                        CatalogKind.ARTIST -> "No followed artists"
+                        CatalogKind.PODCAST -> "No followed podcasts"
+                        CatalogKind.AUDIOBOOK -> "No saved audiobooks"
+                        else -> "No saved releases"
+                    },
+                        color = SpokifyMuted, modifier = Modifier.padding(24.dp))
+                }
+                items(visibleCollections, key = { it.url }) { card -> CatalogRow(card) { onOpenCollection(card) } }
+                return@LazyColumn
+            }
+            if (activeFolder != null) item {
+                ScreenHeader(activeFolder, { folder = null }, actions = {
+                    TextButton(onClick = { deleteFolder = activeFolder }) { Text("Delete folder") }
+                })
+            } else if (!downloadsOnly) items(folders.filter { it.contains(query.trim(), true) }, key = { "folder:$it" }) { name ->
+                LibraryRow(name, "Folder", R.drawable.ic_library,
+                    listOf(Color(0xFF283D56), SpokifyElevated), { folder = name }, isActive = false)
+            }
+            if (downloadsOnly && visible.isEmpty() && visibleCollections.isEmpty() && !likedDownloaded && !onRepeatDownloaded) item {
+                Text("No downloaded collections", color = SpokifyMuted, modifier = Modifier.padding(24.dp))
+            }
+            if (!downloadsOnly && query.isNotBlank() && visibleCollections.isEmpty() && folders.none { it.contains(query.trim(), true) } &&
+                presentation.emptyKind == LibrarySearchEmptyKind.NO_RESULTS) item {
                 Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("No results for “${query.trim()}”", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     Text("Try another name or clear your search", color = SpokifyMuted, modifier = Modifier.padding(top = 8.dp))
                     TextButton(onClick = { query = "" }, modifier = Modifier.padding(top = 12.dp).sizeIn(minWidth = 48.dp, minHeight = 48.dp)) { Text("Clear search") }
                 }
             }
-            if (presentation.showLikedSongs) item {
+            if (activeFolder == null && presentation.showLikedSongs && (!downloadsOnly || likedDownloaded)) item {
                 LibraryRow(
                     "Liked Songs",
                     "📌 Playlist · $favoriteCount songs",
@@ -136,7 +201,7 @@ fun LibraryScreen(
                     isActive = activeGroupName == "Liked Songs",
                 )
             }
-            if (presentation.showOnRepeat) item {
+            if (activeFolder == null && presentation.showOnRepeat && (!downloadsOnly || onRepeatDownloaded)) item {
                 Row(Modifier.fillMaxWidth().motionClickable(onClick = onOpenOnRepeat).padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                     OnRepeatArtwork(Modifier.size(64.dp), compact = true)
                     Column(Modifier.weight(1f).padding(start = 14.dp)) {
@@ -145,7 +210,7 @@ fun LibraryScreen(
                     }
                 }
             }
-            if (presentation.showOfflineBackup) item {
+            if (activeFolder == null && !downloadsOnly && presentation.showOfflineBackup) item {
                 LibraryRow(
                     "Offline Backup",
                     "Playlist · $downloadCount songs ready to play",
@@ -155,7 +220,7 @@ fun LibraryScreen(
                     isActive = activeGroupName == "Offline Backup",
                 )
             }
-            if (presentation.showRecentlyPlayed) item {
+            if (activeFolder == null && !downloadsOnly && presentation.showRecentlyPlayed) item {
                 LibraryRow(
                     "Recently played",
                     "Playlist · $historyCount songs",
@@ -171,7 +236,12 @@ fun LibraryScreen(
                         Column(Modifier.weight(1f).motionClickable { onOpenPlaylist(playlist) }) {
                             Artwork(playlist.artworkUrl, "${playlist.name} artwork", Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp)), sizePx = 640)
                             Text(playlist.name, color = if (activeGroupName == playlist.name) SpokifyGreen else Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("Playlist · ${playlist.songCount} songs", color = SpokifyMuted, fontSize = 12.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (playlist.pinned) "Pinned" else "Playlist", color = SpokifyMuted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                IconButton(onClick = { playlistMenu = playlist }) {
+                                    Icon(painterResource(R.drawable.ic_more), "Options for "+playlist.name)
+                                }
+                            }
                         }
                     }
                     if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -181,14 +251,38 @@ fun LibraryScreen(
                     Artwork(playlist.artworkUrl, "${playlist.name} artwork", Modifier.size(64.dp).clip(RoundedCornerShape(4.dp)))
                     Column(Modifier.weight(1f).padding(start = 14.dp)) {
                         Text(playlist.name, color = if (activeGroupName == playlist.name) SpokifyGreen else Color.White, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("Playlist · ${playlist.songCount} songs", color = SpokifyMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                        Text("${if (playlist.pinned) "Pinned · " else ""}Playlist · ${playlist.songCount} songs",
+                            color = SpokifyMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                    }
+                    IconButton(onClick = { playlistMenu = playlist }) {
+                        Icon(painterResource(R.drawable.ic_more), "Options for "+playlist.name)
                     }
                 }
             }
-            if (presentation.emptyKind == LibrarySearchEmptyKind.NONE) item {
+            items(visibleCollections, key = { it.url }) { card -> CatalogRow(card) { onOpenCollection(card) } }
+            if (!downloadsOnly && presentation.emptyKind == LibrarySearchEmptyKind.NONE) item {
                 TextButton(onClick = onCreatePlaylist, modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp)) { Icon(painterResource(R.drawable.ic_add), null); Spacer(Modifier.width(12.dp)); Text("Create a playlist") }
             }
         }
+    }
+
+    playlistMenu?.let { playlist ->
+        MotionBottomSheet(onDismiss = { playlistMenu = null }) { dismiss ->
+            SheetAction(if (playlist.pinned) "Unpin playlist" else "Pin playlist", R.drawable.ic_check) {
+                onPinPlaylist(playlist)
+                dismiss()
+            }
+            SheetAction("Move to folder", R.drawable.ic_library) {
+                playlistMenu = null
+                onMoveToFolder(playlist)
+            }
+        }
+    }
+    deleteFolder?.let { name ->
+        AlertDialog(onDismissRequest = { deleteFolder = null }, title = { Text("Delete folder?") },
+            text = { Text("Playlists in $name will move back to Your Library.") },
+            confirmButton = { TextButton(onClick = { deleteFolder = null; folder = null; onDeleteFolder(name) }) { Text("Delete folder") } },
+            dismissButton = { TextButton(onClick = { deleteFolder = null }) { Text("Cancel") } })
     }
 
     if (showSortSheet) {

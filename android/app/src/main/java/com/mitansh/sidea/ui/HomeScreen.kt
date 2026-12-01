@@ -22,17 +22,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mitansh.sidea.R
 import com.mitansh.sidea.core.Track
+import com.mitansh.sidea.data.youtube.PersonalMix
 
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun HomeScreen(
+internal fun HomeScreen(
     greeting: String, recentlyPlayed: List<Track>, favorites: List<Track>, offlineCount: Int,
     onPlay: (Track) -> Unit, onFavorite: (Track) -> Unit,
     onDownload: (Track) -> Unit, onAddToPlaylist: (Track) -> Unit, onHide: (Track) -> Unit = {},
@@ -43,6 +45,11 @@ fun HomeScreen(
 
     activeGroupName: String? = null,
     isPlaying: Boolean = false,
+    stationSeeds: List<Track> = emptyList(),
+    onOpenPodcasts: () -> Unit = {},
+    onOpenAudiobooks: () -> Unit = {},
+    onOpenMix: (PersonalMix) -> Unit = {},
+    onOpenStation: (Track, Boolean) -> Unit = { _, _ -> },
 ) {
     val favoriteUids = remember(favorites) { favorites.mapTo(hashSetOf()) { it.uid } }
     val dynamicShortcuts = remember(playlists) {
@@ -55,9 +62,11 @@ fun HomeScreen(
         stickyHeader(key = "filters", contentType = "filters") {
             Row(Modifier.fillMaxWidth().background(SpokifyInk).horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ProfileButton(onOpenProfile)
-                HomePill("All", true) {}
-                HomePill("Music", false, onOpenFavorites)
-                HomePill("Downloads", false, onOpenDownloads)
+                HomePill(stringResource(R.string.home_all), true) {}
+                HomePill(stringResource(R.string.home_music), false, onOpenFavorites)
+                HomePill(stringResource(R.string.settings_downloads), false, onOpenDownloads)
+                HomePill(stringResource(R.string.home_podcasts), false, onOpenPodcasts)
+                HomePill(stringResource(R.string.home_books), false, onOpenAudiobooks)
             }
         }
         item(key = "shortcuts", contentType = "shortcuts") {
@@ -102,7 +111,7 @@ fun HomeScreen(
             }
         }
 
-        item(key = "made-for-you-title", contentType = "heading") { SectionTitle("Made for you") }
+        item(key = "made-for-you-title", contentType = "heading") { SectionTitle(stringResource(R.string.home_mixes)) }
         item(key = "on-repeat", contentType = "recommendation") {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(8.dp))
                 .background(SpokifyElevated).motionClickable(onClick = onOpenOnRepeat).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -114,8 +123,28 @@ fun HomeScreen(
                 }
             }
         }
+        item(key = "personal-mixes", contentType = "carousel") {
+            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(PersonalMix.entries) { mix -> HomePill(mix.title, false) { onOpenMix(mix) } }
+            }
+        }
+        if (stationSeeds.isNotEmpty()) {
+            item(key = "station-title", contentType = "heading") { SectionTitle(stringResource(R.string.home_stations)) }
+            item(key = "stations", contentType = "carousel") {
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(stationSeeds.flatMap { listOf(it to false, it to true) }, key = { (seed, artist) -> seed.uid + artist }) { (seed, artist) ->
+                        Column(Modifier.width(130.dp).motionClickable { onOpenStation(seed, artist) }) {
+                            Artwork(seed.artworkUrl, null, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(6.dp)))
+                            Text((if (artist) seed.artist else seed.title) + " radio", color = Color.White,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+                        }
+                    }
+                }
+            }
+        }
         if (playlists.isNotEmpty()) {
-            item(key = "jump-back-title", contentType = "heading") { SectionTitle("Jump back in") }
+            item(key = "jump-back-title", contentType = "heading") { SectionTitle(stringResource(R.string.home_jump)) }
             item(key = "jump-back-carousel", contentType = "carousel") {
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     items(playlists, key = { "jump:${it.id}" }, contentType = { "playlist" }) { card ->
@@ -129,7 +158,7 @@ fun HomeScreen(
             }
         }
         if (recentlyPlayed.isNotEmpty()) {
-            item(key = "recent-title", contentType = "heading") { SectionTitle("Recently played") }
+            item(key = "recent-title", contentType = "heading") { SectionTitle(stringResource(R.string.home_recent)) }
             items(recentlyPlayed, key = { "recent:${it.uid}" }, contentType = { "song" }) { track ->
                 SongRow(track, track.uid in favoriteUids, { onPlay(track) }, { onFavorite(track) },
                     onDownload = { onDownload(track) }, onAddToPlaylist = { onAddToPlaylist(track) }, onHide = { onHide(track) })

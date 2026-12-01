@@ -13,6 +13,18 @@ class WeeklyListeningTest {
     private fun at(day: LocalDate) = day.atStartOfDay(zone).toInstant().toEpochMilli()
     private val stat = ListeningStatEntry("youtube:1", "a", "Song", "A", 180_000, null, 42, 0, 0, 0, 0)
 
+    @Test fun recentsGroupsByStableSourceAndPreservesOldRows() {
+        val timestamp = at(monday)
+        val result = groupRecentListening(listOf(stat), listOf(
+            ListeningPlayEntry(uid = stat.uid, playedAtEpochMs = timestamp),
+            ListeningPlayEntry(uid = stat.uid, playedAtEpochMs = timestamp + 1, sourceTitle = "Road", sourceId = "playlist:1"),
+            ListeningPlayEntry(uid = stat.uid, playedAtEpochMs = timestamp + 2, sourceTitle = "Road", sourceId = "playlist:2"),
+            ListeningPlayEntry(uid = stat.uid, playedAtEpochMs = timestamp + 3, sourceTitle = "Road trip", sourceId = "playlist:1"),
+        ), zone).single()
+        assertEquals(listOf("Road trip", "Road", null), result.sources.map { it.title })
+        assertEquals(listOf(2, 1, 1), result.sources.map { it.tracks.size })
+    }
+
     @Test fun `local Monday separates this week from last week without inventing past minutes`() {
         val result = WeeklyListening.summarize(monday, zone, listOf(stat), listOf(
             ListeningPlayEntry(uid = stat.uid, playedAtEpochMs = at(monday) - 1),

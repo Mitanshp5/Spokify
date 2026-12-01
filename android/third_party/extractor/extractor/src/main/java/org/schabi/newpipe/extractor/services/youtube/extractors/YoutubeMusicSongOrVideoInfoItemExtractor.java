@@ -148,6 +148,23 @@ public class YoutubeMusicSongOrVideoInfoItemExtractor implements StreamInfoItemE
     }
 
     @Override
+    public String getAlbumTitle() {
+        for (final Object element : descriptionElements) {
+            if (!(element instanceof JsonObject)) {
+                continue;
+            }
+            final JsonObject run = (JsonObject) element;
+            final JsonObject browse = run.getObject("navigationEndpoint").getObject("browseEndpoint");
+            final String pageType = browse.getObject("browseEndpointContextSupportedConfigs")
+                    .getObject("browseEndpointContextMusicConfig").getString("pageType");
+            if ("MUSIC_PAGE_TYPE_ALBUM".equals(pageType) || browse.getString("browseId", "").startsWith("MPRE")) {
+                return run.getString("text");
+            }
+        }
+        return null;
+    }
+
+    @Override
     public boolean isUploaderVerified() {
         // We don't have the ability to know this information on YouTube Music
         return false;

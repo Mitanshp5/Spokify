@@ -19,6 +19,7 @@ fun FavoriteEntry.toTrack(): Track = Track(
     durationMs = durationMs,
     artworkUrl = artworkUrl,
     source = source,
+    album = album,
 )
 
 fun Track.toHistoryEntry(playedAtEpochMs: Long, playCount: Int): HistoryEntry = HistoryEntry(
@@ -42,4 +43,5 @@ fun Track.toFavoriteEntry(savedAtEpochMs: Long): FavoriteEntry = FavoriteEntry(
     durationMs = durationMs,
     artworkUrl = artworkUrl,
     savedAtEpochMs = savedAtEpochMs,
+    album = album,
 )

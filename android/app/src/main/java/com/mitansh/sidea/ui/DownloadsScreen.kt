@@ -63,11 +63,13 @@ fun DownloadsScreen(
     onNeverAutomatic: (String, Boolean) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier.fillMaxSize(),
+    controls: @Composable () -> Unit = {},
 ) {
     var showLimit by remember { mutableStateOf(false) }
 
     Column(modifier.padding(bottom = LocalBottomContentPadding.current)) {
         ScreenHeader(title = "Downloads", onBack = onBack)
+        controls()
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,

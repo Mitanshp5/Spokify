@@ -2,6 +2,11 @@ package com.mitansh.sidea.core
 
 const val SOURCE_YOUTUBE = "youtube"
 const val SOURCE_JIOSAAVN = "jiosaavn"
+const val SOURCE_DEVICE_AUDIO = "device-audio"
+const val SOURCE_SPOKEN_AUDIO = "spoken-audio"
+
+fun isDownloadableSource(source: String) = source == SOURCE_YOUTUBE || source == SOURCE_JIOSAAVN
+val Track.canDownload: Boolean get() = isDownloadableSource(source)
 
 /**
  * A playable song, independent of where its bytes come from.
@@ -16,6 +21,7 @@ data class Track(
     val durationMs: Long = 0L,
     val artworkUrl: String? = null,
     val source: String = SOURCE_YOUTUBE,
+    val album: String? = null,
 ) {
     val uid: String get() = "$source:$id"
 }

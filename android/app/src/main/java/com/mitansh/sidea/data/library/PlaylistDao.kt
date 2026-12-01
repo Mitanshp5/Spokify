@@ -15,6 +15,15 @@ abstract class PlaylistDao {
     protected abstract suspend fun playlistExists(playlistId: String): Boolean
     @Query("DELETE FROM playlist_entries WHERE playlistId = :playlistId AND source = :source AND trackId = :trackId")
     protected abstract suspend fun removeTrack(playlistId: String, source: String, trackId: String)
+    @Query("SELECT * FROM playlist_folders ORDER BY name COLLATE NOCASE") abstract fun observeFolders(): Flow<List<PlaylistFolder>>
+    @Insert(onConflict = OnConflictStrategy.IGNORE) abstract suspend fun insertFolder(folder: PlaylistFolder)
+    @Query("DELETE FROM playlist_folders WHERE name = :name") protected abstract suspend fun deleteFolderRow(name: String)
+    @Query("UPDATE playlists SET folder = NULL WHERE folder = :name") protected abstract suspend fun detachFolder(name: String)
+    @Query("UPDATE playlists SET folder = :folder WHERE id = :id AND (:folder IS NULL OR EXISTS (SELECT 1 FROM playlist_folders WHERE name = :folder))")
+    abstract suspend fun moveToFolder(id: String, folder: String?)
+    @Query("UPDATE playlists SET pinned = :pinned WHERE id = :id") abstract suspend fun setPinned(id: String, pinned: Boolean)
+    @Query("UPDATE playlists SET name = :name, description = :description, coverFile = :coverFile WHERE id = :id")
+    abstract suspend fun updateDetails(id: String, name: String, description: String?, coverFile: String?): Int
     @Insert protected abstract suspend fun insertPlaylist(playlist: Playlist)
     @Insert protected abstract suspend fun insertEntries(entries: List<PlaylistTrackEntry>)
     @Query("SELECT COALESCE(MAX(position), -1) + 1 FROM playlists") protected abstract suspend fun nextPlaylistPosition(): Int
@@ -44,8 +53,23 @@ abstract class PlaylistDao {
     }
 
     @Transaction
-    open suspend fun append(playlistId: String, entry: PlaylistTrackEntry) {
-        insertEntries(listOf(entry.copy(position = nextEntryPosition(playlistId))))
+    open suspend fun deleteFolder(name: String) {
+        detachFolder(name)
+        deleteFolderRow(name)
+    }
+
+    open suspend fun append(playlistId: String, entry: PlaylistTrackEntry) = appendAll(playlistId, listOf(entry))
+
+    @Transaction
+    open suspend fun appendAll(playlistId: String, added: List<PlaylistTrackEntry>) {
+        if (!playlistExists(playlistId) || added.isEmpty()) return
+        val start = nextEntryPosition(playlistId)
+        insertEntries(added.mapIndexed { index, entry -> entry.copy(position = start + index) })
+    }
+
+    @Transaction
+    open suspend fun removeEntries(playlistId: String, ids: Set<String>) {
+        entries(playlistId).filter { it.entryId in ids }.forEach { removeEntry(it.entryId) }
     }
 
     /** Apply only edited destinations. Checking an existing song never duplicates it. */

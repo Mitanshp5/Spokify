@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import com.mitansh.sidea.R
 import com.mitansh.sidea.core.Track
+import com.mitansh.sidea.core.canDownload
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -46,7 +47,7 @@ fun NowPlayingScreen(
     onToggleFavorite: () -> Unit, onDownload: () -> Unit,
     onToggleShuffle: () -> Unit, onCycleRepeat: () -> Unit, onShowQueue: () -> Unit,
     onSelectQueueEntry: (Int) -> Unit = {}, onClose: () -> Unit, modifier: Modifier = Modifier,
-    trackId: String = "", onAddToPlaylist: (() -> Unit)? = null, error: String? = null,
+    trackId: String = "", source: String = com.mitansh.sidea.core.SOURCE_YOUTUBE, onAddToPlaylist: (() -> Unit)? = null, error: String? = null,
     onRetry: () -> Unit = onPlayPause,
     queueTitle: String = "Your music",
     onQueueAction: (QueueAction) -> Unit = {},
@@ -74,7 +75,7 @@ fun NowPlayingScreen(
     var artworkColor by remember(artworkUrl) { mutableStateOf(Color(0xFF42574F)) }
     val backgroundColor by animateColorAsState(artworkColor, motionTween(500), label = "artwork background")
     val environment = LocalSongEnvironment.current
-    val track = Track(trackId, title, artist, durationMs, artworkUrl)
+    val track = Track(trackId, title, artist, durationMs, artworkUrl, source)
     val download = environment.downloads[trackId]
     val context = LocalContext.current
     BoxWithConstraints(modifier.fillMaxSize().background(Brush.verticalGradient(listOf(backgroundColor, lerp(backgroundColor, Color.Black, .65f), SpokifyInk))).systemBarsPadding()) {
@@ -129,13 +130,14 @@ fun NowPlayingScreen(
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    DownloadAction(download, title) { if (download == null) onDownload() else showActions = true }
+                    if (track.canDownload) DownloadAction(download, title) { if (download == null) onDownload() else showActions = true }
                     if (download != null) Text(downloadLabel(download), color = if (download.isComplete) SpokifyGreen else SpokifyMuted, fontSize = 11.sp)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     MotionIconButton(onClick = {
+                        val link = if (source == com.mitansh.sidea.core.SOURCE_YOUTUBE) "\nhttps://music.youtube.com/watch?v=$trackId" else ""
                         context.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND)
-                            .setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, "$title — $artist\nhttps://music.youtube.com/watch?v=$trackId"), "Share song"))
+                            .setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, "$title — $artist$link"), "Share song"))
                     }) { Icon(painterResource(R.drawable.ic_share), "Share song", tint = Color.White) }
                     MotionIconButton(onClick = { showQueue = true; onShowQueue() }) {
                         Icon(painterResource(R.drawable.ic_queue), "Queue", tint = Color.White)

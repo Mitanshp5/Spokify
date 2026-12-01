@@ -36,7 +36,7 @@ internal data class LibrarySearchPresentation(
                 LibrarySortOption.RECENTS -> filtered.sortedByDescending { it.createdAtEpochMs }
             }
             val result = LibrarySearchPresentation(
-                visible,
+                visible.sortedByDescending { it.pinned },
                 "Liked Songs".contains(searchTerm, true),
                 "On Repeat".contains(searchTerm, true),
                 !playlistOnly && "Offline Backup".contains(searchTerm, true),

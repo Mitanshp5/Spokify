@@ -28,6 +28,7 @@ object SearchResultMapper {
             artist = stream.uploaderName.orEmpty(),
             durationMs = (stream.duration.coerceAtLeast(0L)) * 1_000L,
             artworkUrl = stream.thumbnailUrl,
+            album = stream.albumTitle,
         )
     }
 }

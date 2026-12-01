@@ -10,12 +10,17 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 
 object Connectivity {
     fun isOnline(context: Context): Boolean {
+        if (com.mitansh.sidea.data.radio.ListeningPreferences.of(context).offlineOnly) return false
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
         val capabilities = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
         return capabilities.isValidatedInternet()
     }
 
-    fun observe(context: Context) = callbackFlow {
+    fun observe(context: Context) = kotlinx.coroutines.flow.combine(
+        networkChanges(context), com.mitansh.sidea.data.radio.ListeningPreferences.of(context).revision,
+    ) { online, _ -> online && !com.mitansh.sidea.data.radio.ListeningPreferences.of(context).offlineOnly }.distinctUntilChanged()
+
+    private fun networkChanges(context: Context) = callbackFlow {
         val manager = context.getSystemService(ConnectivityManager::class.java)
         if (manager == null) { trySend(false); close(); return@callbackFlow }
         var currentNetwork = manager.activeNetwork

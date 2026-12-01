@@ -7,8 +7,8 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [HistoryEntry::class, FavoriteEntry::class, Playlist::class, PlaylistTrackEntry::class,
-        ListeningStatEntry::class, ListeningPlayEntry::class, ListeningDay::class, ImportProvenanceEntry::class],
-    version = 6,
+        ListeningStatEntry::class, ListeningPlayEntry::class, ListeningDay::class, ImportProvenanceEntry::class, PlaylistFolder::class, ListeningAlbumDay::class],
+    version = 10,
     exportSchema = true,
 )
 abstract class SideADatabase : RoomDatabase() {
@@ -34,7 +34,7 @@ abstract class SideADatabase : RoomDatabase() {
                 context.applicationContext,
                 SideADatabase::class.java,
                 NAME,
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10).build().also { instance = it }
         }
 
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -77,6 +77,37 @@ abstract class SideADatabase : RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS `import_provenance` (`entryId` TEXT NOT NULL, `playlistId` TEXT NOT NULL, `source` TEXT NOT NULL, `sourceTrackId` TEXT NOT NULL, `sourcePosition` INTEGER NOT NULL, `chosenTrackId` TEXT NOT NULL, `sourceTitle` TEXT NOT NULL, `sourceArtist` TEXT NOT NULL, `importedAtEpochMs` INTEGER NOT NULL, `sourceSavedAt` TEXT, PRIMARY KEY(`entryId`))")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_import_provenance_playlistId` ON `import_provenance` (`playlistId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_import_provenance_sourceTrackId` ON `import_provenance` (`sourceTrackId`)")
+            }
+        }
+
+        val MIGRATION_9_10 = object : androidx.room.migration.Migration(9, 10) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE listening_album_days (epochDay INTEGER NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, listenedMs INTEGER NOT NULL, PRIMARY KEY(epochDay, title, artist))")
+            }
+        }
+
+        val MIGRATION_8_9 = object : androidx.room.migration.Migration(8, 9) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE favorites ADD COLUMN album TEXT")
+                db.execSQL("ALTER TABLE playlist_entries ADD COLUMN album TEXT")
+            }
+        }
+
+        val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE listening_plays ADD COLUMN sourceTitle TEXT")
+                db.execSQL("ALTER TABLE listening_plays ADD COLUMN sourceId TEXT")
+                db.execSQL("ALTER TABLE listening_plays ADD COLUMN tasteExcluded INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE playlists ADD COLUMN description TEXT")
+                db.execSQL("ALTER TABLE playlists ADD COLUMN coverFile TEXT")
+                db.execSQL("ALTER TABLE playlists ADD COLUMN folder TEXT")
+                db.execSQL("ALTER TABLE playlists ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE TABLE playlist_folders (name TEXT NOT NULL, PRIMARY KEY(name))")
             }
         }
 
